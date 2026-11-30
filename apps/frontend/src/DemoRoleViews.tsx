@@ -1,7 +1,7 @@
-import { Activity, ArrowRight, CalendarDays, CheckCircle2, ClipboardList, Clock3, HeartHandshake, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
+import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, HeartHandshake, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { dateKey, isDateKey, type Appointment, type Patient, type QueueSession } from './clinic'
-import { addDays, canRecordTriage, dayAvailability, formatTime, isAwaitingDoctor, ONLINE_BOOKING_DAYS, REASON_MAX_LENGTH, type IntakeStatus, type SlotStatus } from './workflow'
+import { addDays, canRecordTriage, dayAvailability, formatTime, isAwaitingDoctor, ONLINE_BOOKING_DAYS, ONLINE_VISIT_MINUTES, REASON_MAX_LENGTH, type IntakeStatus, type SlotStatus } from './workflow'
 import './patient-booking.css'
 import './demo-role-views.css'
 
@@ -65,6 +65,12 @@ function longDate(value: string) {
   return new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(new Date(`${value}T12:00:00`))
 }
 
+// Month and day for the date tile on an upcoming appointment.
+function dateTile(value: string) {
+  const parsed = new Date(`${value}T12:00:00`)
+  return { month: new Intl.DateTimeFormat('en', { month: 'short' }).format(parsed), day: parsed.getDate() }
+}
+
 const slotLabels: Record<SlotStatus, string> = { open: 'Open', booked: 'Booked', passed: 'Passed', 'not-accepting': 'Not open online' }
 
 // Patients see whether each time is free on a chosen day. Other patients' names and details never appear here.
@@ -110,19 +116,41 @@ function PatientBookingCard({ patientId, appointments, acceptingDates, onBookOnl
 
   return <section className="role-demo-surface patient-booking-card" aria-label="Book online">
     <div className="role-demo-section-heading"><div><div className="role-demo-kicker">BOOK ONLINE</div><h2>Choose a time that suits you</h2><p>Booked times show as booked. Other patients’ details are never shown.</p></div></div>
-    <label className="patient-booking-date"><span>Date</span><input type="date" min={today} max={dateKey(addDays(now, ONLINE_BOOKING_DAYS))} value={date} onChange={(event) => chooseDate(event.target.value)} /></label>
-    <p className="patient-booking-status">{accepting ? 'Dr. Reyes is accepting online bookings on this day.' : 'Dr. Reyes is not accepting online bookings on this day. Booked times are shown so you can plan around them.'}</p>
-    <div className="patient-slot-grid" role="group" aria-label="Times on this day">
-      {slots.map((slot) => <button key={slot.time} type="button" className={`patient-slot patient-slot-${slot.status}`} disabled={slot.status !== 'open'} aria-pressed={selectedTime === slot.time} onClick={() => { setSelectedTime(slot.time); setError(''); setConfirmation('') }}>{formatTime(slot.time)} · {slotLabels[slot.status]}</button>)}
+    <div className="patient-booking-body">
+      <div className="patient-booking-toolbar">
+        <label className="patient-booking-date"><span>Date</span><input type="date" min={today} max={dateKey(addDays(now, ONLINE_BOOKING_DAYS))} value={date} onChange={(event) => chooseDate(event.target.value)} /></label>
+        <span className={`role-demo-intake-status ${accepting ? 'is-open' : ''}`}><span />{accepting ? 'Accepting bookings' : 'Not accepting bookings'}</span>
+      </div>
+      <p className="patient-booking-status">{accepting ? 'Dr. Reyes is accepting online bookings on this day.' : 'Dr. Reyes is not accepting online bookings on this day. Booked times are shown so you can plan around them.'}</p>
+      <ul className="patient-slot-legend" aria-label="What each time means">
+        <li><i className="patient-legend-swatch is-open" aria-hidden="true" />Open</li>
+        <li><i className="patient-legend-swatch is-selected" aria-hidden="true" />Selected</li>
+        <li><i className="patient-legend-swatch is-booked" aria-hidden="true" />Booked</li>
+        <li><i className="patient-legend-swatch is-unavailable" aria-hidden="true" />Passed or not open</li>
+      </ul>
+      <div key={date} className="patient-slot-grid" role="group" aria-label="Times on this day">
+        {slots.map((slot) => {
+          const selected = selectedTime === slot.time
+          return <button key={slot.time} type="button" className={`patient-slot patient-slot-${slot.status}`} disabled={slot.status !== 'open'} aria-pressed={selected} aria-label={`${formatTime(slot.time)} · ${slotLabels[slot.status]}`} onClick={() => { setSelectedTime(slot.time); setError(''); setConfirmation('') }}>
+            <span className="patient-slot-time">{formatTime(slot.time)}</span>
+            <span className="patient-slot-state">{slotLabels[slot.status]}</span>
+            {selected && <span className="patient-slot-check" aria-hidden="true"><Check size={13} strokeWidth={2.8} /></span>}
+          </button>
+        })}
+      </div>
+      {selectedTime && <form className="patient-booking-form" onSubmit={submit}>
+        <div className="patient-booking-summary"><div><span>Your selection</span><strong>{longDate(date)}</strong></div><span className="patient-booking-summary-time">{formatTime(selectedTime)} · {ONLINE_VISIT_MINUTES} min</span></div>
+        <label><span>Reason for visit (optional)</span><input maxLength={REASON_MAX_LENGTH} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="For example: follow-up on my blood pressure" /></label>
+        <button className="role-demo-button role-demo-button-primary" type="submit">Confirm booking</button>
+      </form>}
+      {error && <p className="role-demo-form-error" role="alert">{error}</p>}
+      {confirmation && <p className="role-demo-confirmation" role="status"><CheckCircle2 size={17} aria-hidden="true" />{confirmation}</p>}
+      <h3>Your upcoming appointments</h3>
+      {upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => {
+        const tile = dateTile(item.date)
+        return <li key={item.id}><time className="patient-upcoming-date" dateTime={item.date} aria-hidden="true"><span>{tile.month}</span><strong>{tile.day}</strong></time><div className="patient-upcoming-copy"><strong>{longDate(item.date)}</strong><span>{formatTime(item.time)} · {item.reason}</span></div><span className="patient-upcoming-badge">{appointmentLabels[item.status]}</span></li>
+      })}</ul> : <p className="role-demo-small-note">You have no upcoming appointments.</p>}
     </div>
-    {selectedTime && <form className="patient-booking-form" onSubmit={submit}>
-      <label><span>Reason for visit (optional)</span><input maxLength={REASON_MAX_LENGTH} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="For example: follow-up on my blood pressure" /></label>
-      <button className="role-demo-button role-demo-button-primary" type="submit">Confirm booking</button>
-    </form>}
-    {error && <p className="role-demo-form-error" role="alert">{error}</p>}
-    {confirmation && <p className="role-demo-confirmation" role="status">{confirmation}</p>}
-    <h3>Your upcoming appointments</h3>
-    {upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => <li key={item.id}><strong>{longDate(item.date)}</strong><span>{formatTime(item.time)} · {item.reason}</span></li>)}</ul> : <p className="role-demo-small-note">You have no upcoming appointments.</p>}
   </section>
 }
 
