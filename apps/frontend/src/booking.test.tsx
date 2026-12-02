@@ -207,4 +207,92 @@ describe('SRS APT-07 to APT-09: online booking', () => {
     expect(bookingRegion().getByRole('alert')).toHaveTextContent('You already have an appointment on this day.')
     expect(savedAppointments()).toHaveLength(2)
   })
+
+  describe('patient booking card presentation', () => {
+    async function openPatientBooking(options: { accepting?: string[]; appointments?: ReturnType<typeof appointment>[] } = {}) {
+      localStorage.setItem(storageKeys.patients, JSON.stringify([sofia(), secondPatient()]))
+      localStorage.setItem(storageKeys.onlineDates, JSON.stringify(options.accepting ?? [tomorrow]))
+      if (options.appointments) localStorage.setItem(storageKeys.appointments, JSON.stringify(options.appointments))
+      const user = createUser()
+      render(<App />)
+      await signIntoDemo(user, 'Patient')
+      fireEvent.change(bookingRegion().getByLabelText('Date', { exact: true }), { target: { value: tomorrow } })
+      return user
+    }
+
+    it('shows a selection summary with the long date and visit length, and marks only the chosen slot as pressed', async () => {
+      const user = await openPatientBooking()
+      expect(bookingRegion().queryByText('Your selection')).not.toBeInTheDocument()
+
+      await user.click(bookingRegion().getByRole('button', { name: /11:00 AM · Open/ }))
+
+      expect(bookingRegion().getByText('Your selection')).toBeInTheDocument()
+      expect(bookingRegion().getByText('Tuesday, November 10, 2026')).toBeInTheDocument()
+      expect(bookingRegion().getByText('11:00 AM · 30 min')).toBeInTheDocument()
+      expect(bookingRegion().getByRole('button', { name: /11:00 AM · Open/ })).toHaveAttribute('aria-pressed', 'true')
+      expect(bookingRegion().getByRole('button', { name: /11:30 AM · Open/ })).toHaveAttribute('aria-pressed', 'false')
+
+      await user.click(bookingRegion().getByRole('button', { name: /11:30 AM · Open/ }))
+      expect(bookingRegion().getByText('11:30 AM · 30 min')).toBeInTheDocument()
+      expect(bookingRegion().queryByText('11:00 AM · 30 min')).not.toBeInTheDocument()
+      expect(bookingRegion().getByRole('button', { name: /11:00 AM · Open/ })).toHaveAttribute('aria-pressed', 'false')
+      expect(bookingRegion().getByRole('button', { name: /11:30 AM · Open/ })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('explains each time state in a labelled legend', async () => {
+      await openPatientBooking()
+      const legend = within(bookingRegion().getByRole('list', { name: 'What each time means' }))
+      expect(legend.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Open', 'Selected', 'Booked', 'Passed or not open'])
+    })
+
+    it('shows an accepting or not accepting pill that follows the chosen day', async () => {
+      await openPatientBooking({ accepting: [tomorrow] })
+      expect(bookingRegion().getByText('Accepting bookings')).toBeInTheDocument()
+      expect(bookingRegion().queryByText('Not accepting bookings')).not.toBeInTheDocument()
+
+      fireEvent.change(bookingRegion().getByLabelText('Date', { exact: true }), { target: { value: today } })
+      expect(bookingRegion().getByText('Not accepting bookings')).toBeInTheDocument()
+      expect(bookingRegion().queryByText('Accepting bookings')).not.toBeInTheDocument()
+    })
+
+    it('lists an upcoming appointment with a decorative date tile and its status badge, and ignores cancelled or other patients’ visits', async () => {
+      await openPatientBooking({ appointments: [
+        appointment({ id: 'mine', patientId: 'p-1001', date: tomorrow, time: '14:00', status: 'confirmed', reason: 'Synthetic review' }),
+        appointment({ id: 'mine-cancelled', patientId: 'p-1001', date: '2026-11-12', time: '10:00', status: 'cancelled', reason: 'Cancelled synthetic visit' }),
+        appointment({ id: 'theirs', patientId: 'patient-b', date: '2026-11-13', time: '10:00', reason: 'Someone else’s visit' }),
+      ] })
+
+      const row = bookingRegion().getByText('Tuesday, November 10, 2026').closest('li')!
+      expect(row.parentElement!.querySelectorAll(':scope > li')).toHaveLength(1)
+      const item = within(row)
+      expect(item.getByText('Tuesday, November 10, 2026')).toBeInTheDocument()
+      expect(item.getByText('2:00 PM · Synthetic review')).toBeInTheDocument()
+      expect(item.getByText('Confirmed')).toBeInTheDocument()
+      const tile = row.querySelector('time')!
+      expect(tile).toHaveAttribute('aria-hidden', 'true')
+      expect(tile).toHaveAttribute('datetime', tomorrow)
+      expect(tile).toHaveTextContent('Nov10')
+      expect(bookingRegion().queryByText(/Cancelled synthetic visit/)).not.toBeInTheDocument()
+      expect(bookingRegion().queryByText(/Someone else/)).not.toBeInTheDocument()
+    })
+
+    it('announces a confirmed booking as a status and a refused booking as an alert', async () => {
+      const user = await openPatientBooking({ accepting: [today, tomorrow] })
+      expect(bookingRegion().queryByRole('status')).not.toBeInTheDocument()
+      expect(bookingRegion().queryByRole('alert')).not.toBeInTheDocument()
+
+      await user.click(bookingRegion().getByRole('button', { name: /11:00 AM · Open/ }))
+      await user.click(bookingRegion().getByRole('button', { name: 'Confirm booking' }))
+      expect(bookingRegion().getByRole('status')).toHaveTextContent(/Booked for .*11:00 AM.*Reference/)
+      expect(bookingRegion().queryByRole('alert')).not.toBeInTheDocument()
+      expect(savedAppointments()).toHaveLength(1)
+
+      await user.click(bookingRegion().getByRole('button', { name: /11:30 AM · Open/ }))
+      expect(bookingRegion().queryByRole('status')).not.toBeInTheDocument()
+      await user.click(bookingRegion().getByRole('button', { name: 'Confirm booking' }))
+      expect(bookingRegion().getByRole('alert')).toHaveTextContent('You already have an appointment on this day.')
+      expect(bookingRegion().queryByRole('status')).not.toBeInTheDocument()
+      expect(savedAppointments()).toHaveLength(1)
+    })
+  })
 })
