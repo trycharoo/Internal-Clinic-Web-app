@@ -48,4 +48,7 @@ curl --fail --silent --show-error "http://$frontend_address/api/booking-days" > 
 grep -q '"dates"' "$response_file"
 # API integration tests run against the real PostgreSQL in this disposable stack.
 (cd apps/api && API_BASE_URL="http://$api_address" EXPECT_PUBLIC_APP_URL="$PUBLIC_APP_URL" node --test --test-concurrency=1 integration.test.mjs)
-printf '%s\n' 'Compose, PostgreSQL regressions, Redis, API health, API integration and frontend/API proxy smoke checks passed.'
+# Cross-device journeys: separate browser contexts drive this stack's frontend, which reaches the real API and PostgreSQL.
+# Needs the frontend's Playwright Chromium (pnpm --filter @clinic/frontend exec playwright install chromium).
+PLAYWRIGHT_BASE_URL="http://$frontend_address" CLINIC_PUBLIC_APP_URL="$PUBLIC_APP_URL" pnpm --filter @clinic/frontend test:e2e:stack
+printf '%s\n' 'Compose, PostgreSQL regressions, Redis, API health, API integration, cross-device browser and frontend/API proxy smoke checks passed.'

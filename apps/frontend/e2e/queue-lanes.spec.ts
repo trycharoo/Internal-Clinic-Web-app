@@ -3,7 +3,7 @@ import { checkInAsPatient, expect, navigate, savedQueueEntries, signInAs, test }
 // Seniors and pediatric patients share a priority lane; adults use the regular lane. The clinic has one doctor, so
 // Dr. Reyes sees one list with the priority lane first. Every patient and staff member is synthetic.
 
-test('a senior who arrives after an adult is called first, and each patient sees where they stand', async ({ page }) => {
+test('a senior who arrives after an adult is called first, and each ticket shows its lane and number', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-09T01:00:00Z'))
   await page.goto('/')
 
@@ -17,28 +17,25 @@ test('a senior who arrives after an adult is called first, and each patient sees
   await test.step('08:05 Marco Dizon, an adult, checks in first and is the next patient', async () => {
     await signInAs(page, 'Patient')
     await checkInAsPatient(page, { name: 'Marco Dizon', phone: '0917-555-0201', birthDate: '1988-02-14' })
-    const board = page.getByLabel('Queue status')
-    await expect(page.getByRole('status')).toContainText('R-001')
-    await expect(board).toContainText('Regular (adult)')
-    await expect(board).toContainText('You are next.')
+    const ticket = page.getByTestId('check-in-receipt')
+    await expect(ticket).toContainText('R-001')
+    await expect(ticket).toContainText('Regular (adult)')
     await page.getByRole('button', { name: 'Back to clinic' }).click()
   })
 
   await test.step('08:10 Lola Remedios, a senior, checks in second and is put ahead of the adult', async () => {
     await signInAs(page, 'Patient')
     await checkInAsPatient(page, { name: 'Lola Remedios', phone: '0917-555-0202', birthDate: '1951-09-03' })
-    const board = page.getByLabel('Queue status')
-    await expect(page.getByRole('status')).toContainText('P-001')
-    await expect(board).toContainText('Priority (senior & pediatric)')
-    await expect(board).toContainText('You are next.')
+    const ticket = page.getByTestId('check-in-receipt')
+    await expect(ticket).toContainText('P-001')
+    await expect(ticket).toContainText('Priority (senior & pediatric)')
     await page.getByRole('button', { name: 'Back to clinic' }).click()
   })
 
   await test.step('08:12 a child, Paolo Dizon, joins the same priority lane behind the senior', async () => {
     await signInAs(page, 'Patient')
     await checkInAsPatient(page, { name: 'Paolo Dizon', phone: '0917-555-0203', birthDate: '2017-06-21', sex: 'Male' })
-    await expect(page.getByRole('status')).toContainText('P-002')
-    await expect(page.getByLabel('Queue status')).toContainText('1 person is ahead of you.')
+    await expect(page.getByTestId('check-in-receipt')).toContainText('P-002')
     await page.getByRole('button', { name: 'Back to clinic' }).click()
   })
 

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { checkInAsPatient, currentCheckInLink, expect, navigate, openChart, savedChart, savedPatientCount, savedQueueEntries, signInAs, test, type Page } from './support'
+import { checkInAsPatient, currentCheckInLink, expect, navigate, openChart, routeClinic, savedChart, savedPatientCount, savedQueueEntries, signInAs, test, type Page } from './support'
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-09T01:00:00Z'))
@@ -160,7 +160,7 @@ test('uploaded document text is reviewed, editable, and persisted in the patient
   await expect(page.locator('.patient-document')).toContainText('Doctor reviewed and corrected the lab result.')
 })
 
-test('full working day: QR deduplication, triage, allergy removal review, QR rotation, lunch pause, expiry, and context isolation', async ({ page, browser }) => {
+test('full working day: QR deduplication, triage, allergy removal review, QR rotation, lunch pause, expiry, and a second device', async ({ page, browser, clinic }) => {
   const baseline = await savedPatientCount(page)
   await generateTodaysQr(page)
   const morningLink = await currentCheckInLink(page)
@@ -178,7 +178,8 @@ test('full working day: QR deduplication, triage, allergy removal review, QR rot
     await checkInAsPatient(page, { name: 'Ramon Dizon', phone: '0917-555-0161', birthDate: '1979-08-21', sex: 'Male' })
     await expect(page.getByRole('status')).toContainText('R-002')
     await page.getByRole('button', { name: 'Back to clinic' }).click()
-    expect(await savedPatientCount(page)).toBe(baseline + 1)
+    // Check-in creates no chart on this device. A chart is linked when a consultation or triage starts for the ticket.
+    expect(await savedPatientCount(page)).toBe(baseline)
   })
 
   await test.step('ALL-01 & TRI-01: triage keeps documented allergy and doctor removes it only with a reason', async () => {
@@ -227,7 +228,7 @@ test('full working day: QR deduplication, triage, allergy removal review, QR rot
     await expect(page.locator('.toast')).toContainText('The previous code no longer works')
 
     await page.goto(morningLink)
-    await expect(page.getByRole('alert')).toContainText('This check-in link isn’t connected')
+    await expect(page.getByRole('alert')).toContainText('This check-in link isn’t valid')
     expect((await savedQueueEntries(page)).map((entry) => entry.number)).toEqual(['R-001', 'R-002'])
 
     await page.getByRole('button', { name: 'Back to clinic' }).click()
@@ -244,19 +245,21 @@ test('full working day: QR deduplication, triage, allergy removal review, QR rot
     await signInAs(page, 'Attendant')
     await page.getByRole('button', { name: 'Resume check-in' }).click()
 
+    // A second device uses the same clinic server, so the open link works there too, with no shared browser state.
     const phone = await browser.newContext({ timezoneId: 'Asia/Manila' })
     try {
+      await routeClinic(phone, clinic)
       const phonePage = await phone.newPage()
       await phonePage.clock.setFixedTime(new Date('2026-11-09T01:00:00Z'))
       await phonePage.goto(rotatedLink)
-      await expect(phonePage.getByRole('alert')).toContainText('This check-in link isn’t connected')
+      await expect(phonePage.getByRole('textbox', { name: /Full name/ })).toBeVisible()
     } finally {
       await phone.close()
     }
 
     await page.clock.setFixedTime(new Date('2026-11-10T01:00:00Z'))
     await page.goto(rotatedLink)
-    await expect(page.getByRole('alert')).toContainText('This check-in link isn’t connected')
+    await expect(page.getByRole('alert')).toContainText('This check-in link isn’t valid')
   })
 })
 

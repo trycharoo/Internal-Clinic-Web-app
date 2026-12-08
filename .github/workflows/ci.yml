@@ -90,11 +90,19 @@ jobs:
   stack:
     name: Fresh database and Compose stack
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      # The cross-device journeys run on the host with Playwright, against the stack's real API and PostgreSQL.
+      - run: pnpm install --frozen-lockfile --filter @clinic/frontend...
+      - run: pnpm --filter @clinic/frontend exec playwright install --with-deps chromium
       - run: sh scripts/test-stack.sh
 
   container:
