@@ -14,6 +14,9 @@ export default defineConfig({
   use: {
     baseURL,
     timezoneId: 'Asia/Manila',
+    // The production build registers a service worker. Journeys run without it so every page and /api request reaches
+    // the routed test double; e2e/offline.spec.ts turns it on to check the app opens with no connection.
+    serviceWorkers: 'block',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

@@ -35,5 +35,14 @@ test -n "$asset_path"
 curl --fail --silent --show-error "http://$image_address$asset_path" > /dev/null
 curl --fail --silent --show-error "http://$image_address/?queue=smoke-test" > "$response_file"
 grep -q '<div id="root"></div>' "$response_file"
+# Installable app: the page links the manifest, and the service worker and manifest are served fresh with the right types.
+curl --fail --silent --show-error "http://$image_address/" > "$response_file"
+grep -q 'rel="manifest" href="/manifest.webmanifest"' "$response_file"
+curl --fail --silent --show-error --dump-header "$response_file" --output /dev/null "http://$image_address/sw.js"
+grep -qi '^content-type: .*javascript' "$response_file"
+grep -qi '^cache-control: no-cache' "$response_file"
+curl --fail --silent --show-error --dump-header "$response_file" --output /dev/null "http://$image_address/manifest.webmanifest"
+grep -qi '^content-type: application/manifest+json' "$response_file"
+curl --fail --silent --show-error "http://$image_address/icons/icon-192.png" --output /dev/null
 test "$(docker inspect --format '{{.Config.User}}' "$test_container")" = nginx
-printf '%s\n' 'Production image health, HTML, JavaScript, check-in route and non-root user checks passed.'
+printf '%s\n' 'Production image health, HTML, JavaScript, check-in route, service worker, manifest and non-root user checks passed.'
