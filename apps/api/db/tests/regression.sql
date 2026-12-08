@@ -251,6 +251,157 @@ SELECT pg_temp.assert_true(
      FROM visits WHERE id = '40000000-0000-0000-0000-000000000001'),
     'removing an appointment retains the visit and its patient');
 
+
+-- Demo backend slice: seeded users, appointment source, booking days, intake sessions and queue tickets.
+SELECT pg_temp.assert_true(
+    (SELECT count(*) = 2 AND bool_or(role = 'admin_doctor') AND bool_or(role = 'attendant_secretary')
+        AND bool_and(password_hash LIKE 'DEMO-PLACEHOLDER%')
+     FROM users WHERE username IN ('demo.doctor', 'demo.attendant')),
+    'demo doctor and attendant are seeded with placeholder, non-usable password hashes');
+
+SELECT pg_temp.assert_true(
+    (SELECT source = 'staff' FROM appointments WHERE id = '30000000-0000-0000-0000-000000000002'),
+    'appointments default to a staff source');
+SELECT pg_temp.expect_error($sql$
+    UPDATE appointments SET source = 'kiosk' WHERE id = '30000000-0000-0000-0000-000000000002'
+$sql$, '23514', 'unsupported appointment sources are rejected');
+UPDATE appointments SET source = 'online' WHERE id = '30000000-0000-0000-0000-000000000002';
+SELECT pg_temp.assert_true(
+    (SELECT source = 'online' FROM appointments WHERE id = '30000000-0000-0000-0000-000000000002'),
+    'online appointments keep their source');
+
+INSERT INTO booking_days (day) VALUES ('2026-02-01'), ('2026-02-02');
+SELECT pg_temp.assert_true((SELECT count(*) = 2 FROM booking_days WHERE day IN ('2026-02-01', '2026-02-02')), 'booking days store opened dates');
+SELECT pg_temp.expect_error($sql$INSERT INTO booking_days (day) VALUES ('2026-02-01')$sql$, '23505', 'a booking day can be opened only once');
+SELECT pg_temp.expect_error($sql$INSERT INTO booking_days (day) VALUES (NULL)$sql$, '23502', 'booking days require a date');
+
+INSERT INTO intake_sessions (id, clinic_date, token) VALUES
+    ('60000000-0000-0000-0000-000000000001', '2026-02-01', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+SELECT pg_temp.assert_true(
+    (SELECT status = 'open' AND NOT ended AND closes_at IS NULL AND rotated_at IS NULL
+     FROM intake_sessions WHERE id = '60000000-0000-0000-0000-000000000001'),
+    'intake sessions start open, not ended, with no closing time and never rotated');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO intake_sessions (clinic_date, token) VALUES ('2026-02-01', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+$sql$, '23505', 'there is one intake session per clinic date');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO intake_sessions (clinic_date, token) VALUES ('2026-02-02', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+$sql$, '23505', 'intake tokens are unique');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO intake_sessions (clinic_date, token) VALUES ('2026-02-02', 'short')
+$sql$, '23514', 'guessably short intake tokens are rejected');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO intake_sessions (clinic_date, token, status) VALUES ('2026-02-02', 'cccccccccccccccccccccccccccccccc', 'expired')
+$sql$, '23514', 'unsupported intake statuses are rejected');
+SELECT pg_temp.expect_error($sql$
+    UPDATE intake_sessions SET ended = TRUE WHERE id = '60000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'an ended intake session must be closed');
+UPDATE intake_sessions SET status = 'closed', ended = TRUE, closes_at = '17:30', rotated_at = CURRENT_TIMESTAMP
+WHERE id = '60000000-0000-0000-0000-000000000001';
+SELECT pg_temp.assert_true(
+    (SELECT ended AND closes_at = TIME '17:30' AND rotated_at IS NOT NULL FROM intake_sessions WHERE id = '60000000-0000-0000-0000-000000000001'),
+    'intake sessions record ending, a closing time and rotation');
+
+-- Ticket counters allocate per date and lane; the row lock makes concurrent check-ins take turns.
+INSERT INTO queue_counters (clinic_date, lane, last_number) VALUES ('2026-02-01', 'regular', 1)
+ON CONFLICT (clinic_date, lane) DO UPDATE SET last_number = queue_counters.last_number + 1;
+INSERT INTO queue_counters (clinic_date, lane, last_number) VALUES ('2026-02-01', 'regular', 1)
+ON CONFLICT (clinic_date, lane) DO UPDATE SET last_number = queue_counters.last_number + 1;
+INSERT INTO queue_counters (clinic_date, lane, last_number) VALUES ('2026-02-02', 'regular', 1)
+ON CONFLICT (clinic_date, lane) DO UPDATE SET last_number = queue_counters.last_number + 1;
+SELECT pg_temp.assert_true(
+    (SELECT (SELECT last_number FROM queue_counters WHERE clinic_date = '2026-02-01' AND lane = 'regular') = 2
+        AND (SELECT last_number FROM queue_counters WHERE clinic_date = '2026-02-02' AND lane = 'regular') = 1),
+    'queue counters increment per date and restart on a new date');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_counters (clinic_date, lane, last_number) VALUES ('2026-02-01', 'vip', 1)
+$sql$, '23514', 'queue counters accept only known lanes');
+
+INSERT INTO queue_entries (id, clinic_date, lane, lane_seq, number, patient_id, name, birth_date) VALUES
+    ('70000000-0000-0000-0000-000000000001', '2026-02-01', 'regular', 1, 'R-001', '20000000-0000-0000-0000-000000000001', 'Example Patient', '1990-01-01'),
+    ('70000000-0000-0000-0000-000000000002', '2026-02-01', 'priority', 1, 'P-001', '20000000-0000-0000-0000-000000000002', 'Other Patient', '1985-06-15');
+SELECT pg_temp.assert_true(
+    (SELECT status = 'waiting' AND stage = 'ready' AND reported_allergy_status = 'unknown' AND joined_at IS NOT NULL AND seq IS NOT NULL
+        AND added_by IS NULL
+     FROM queue_entries WHERE id = '70000000-0000-0000-0000-000000000001'),
+    'new tickets are waiting and ready with unknown allergies and no staff author');
+SELECT pg_temp.assert_true(
+    (SELECT (SELECT seq FROM queue_entries WHERE id = '70000000-0000-0000-0000-000000000002')
+          > (SELECT seq FROM queue_entries WHERE id = '70000000-0000-0000-0000-000000000001')),
+    'tickets get an increasing arrival sequence');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+    VALUES ('2026-02-01', 'priority', 2, 'R-001', '20000000-0000-0000-0000-000000000002', 'Dup', '1985-06-15')
+$sql$, '23505', 'ticket numbers are unique per clinic date');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+    VALUES ('2026-02-01', 'regular', 1, 'R-002', '20000000-0000-0000-0000-000000000002', 'Dup', '1985-06-15')
+$sql$, '23505', 'a lane sequence is used once per clinic date');
+INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+VALUES ('2026-02-02', 'regular', 1, 'R-001', '20000000-0000-0000-0000-000000000001', 'Example Patient', '1990-01-01');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) = 2 FROM queue_entries WHERE number = 'R-001' AND clinic_date IN ('2026-02-01', '2026-02-02')),
+    'the same ticket number may be issued again on another clinic date');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+    VALUES ('2026-02-03', 'vip', 1, 'V-001', '20000000-0000-0000-0000-000000000001', 'X', '1990-01-01')
+$sql$, '23514', 'unsupported queue lanes are rejected');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+    VALUES ('2026-02-03', 'regular', 0, 'R-000', '20000000-0000-0000-0000-000000000001', 'X', '1990-01-01')
+$sql$, '23514', 'ticket sequences start at one');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date, status)
+    VALUES ('2026-02-03', 'regular', 1, 'R-001', '20000000-0000-0000-0000-000000000001', 'X', '1990-01-01', 'seen')
+$sql$, '23514', 'unsupported ticket statuses are rejected');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date, stage)
+    VALUES ('2026-02-03', 'regular', 1, 'R-001', '20000000-0000-0000-0000-000000000001', 'X', '1990-01-01', 'lunch')
+$sql$, '23514', 'unsupported ticket stages are rejected');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET status = 'completed' WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'a completed ticket must have the complete stage');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET stage = 'complete' WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'the complete stage requires a completed ticket');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET added_by = 'Patient' WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'only the doctor or attendant can be recorded as adding a ticket');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET reported_reason = repeat('a', 161) WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'reported reasons are limited to 160 characters');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET reported_symptoms = repeat('a', 501) WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'reported symptoms are limited to 500 characters');
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET reported_allergy_status = 'known', reported_allergy = '  ' WHERE id = '70000000-0000-0000-0000-000000000001'
+$sql$, '23514', 'a reported known allergy requires details');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO queue_entries (clinic_date, lane, lane_seq, number, patient_id, name, birth_date)
+    VALUES ('2026-02-03', 'regular', 1, 'R-001', '20000000-0000-0000-0000-000000000099', 'X', '1990-01-01')
+$sql$, '23503', 'tickets require an existing patient');
+SELECT pg_temp.expect_error($sql$
+    DELETE FROM patients WHERE id = '20000000-0000-0000-0000-000000000002'
+$sql$, '23503', 'patients with queue tickets cannot be deleted');
+
+UPDATE queue_entries SET stage = 'consulting' WHERE id = '70000000-0000-0000-0000-000000000001';
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET stage = 'consulting' WHERE id = '70000000-0000-0000-0000-000000000002'
+$sql$, '23505', 'only one ticket per clinic date can be in consultation');
+UPDATE queue_entries SET status = 'called' WHERE id = '70000000-0000-0000-0000-000000000001';
+SELECT pg_temp.expect_error($sql$
+    UPDATE queue_entries SET status = 'called' WHERE id = '70000000-0000-0000-0000-000000000002'
+$sql$, '23505', 'only one ticket per clinic date can be called');
+UPDATE queue_entries SET status = 'completed', stage = 'complete' WHERE id = '70000000-0000-0000-0000-000000000001';
+UPDATE queue_entries SET stage = 'consulting', status = 'called' WHERE id = '70000000-0000-0000-0000-000000000002';
+SELECT pg_temp.assert_true(
+    (SELECT stage = 'consulting' FROM queue_entries WHERE id = '70000000-0000-0000-0000-000000000002'),
+    'the next ticket can be consulted after the previous one is completed');
+
+SELECT pg_temp.assert_true(
+    (SELECT a < b AND 'PT-' || lpad(a::TEXT, 5, '0') ~ '^PT-\d{5}$' FROM (SELECT nextval('patient_number_seq') AS a, nextval('patient_number_seq') AS b) AS numbers),
+    'patient numbers come from an increasing five-digit sequence');
+
 SELECT name AS passed FROM regression_results ORDER BY name;
 SELECT count(*) AS passed_database_checks FROM regression_results;
 ROLLBACK;

@@ -151,3 +151,101 @@ CREATE INDEX visits_status_created_idx ON visits (status, created_at ASC);
 CREATE INDEX prescriptions_visit_date_idx ON prescriptions (visit_id, prescribed_at DESC);
 CREATE INDEX appointments_patient_start_idx ON appointments (patient_id, start_time);
 CREATE INDEX appointments_clinician_start_idx ON appointments (clinician_id, start_time);
+
+-- ---------------------------------------------------------------------------
+-- Demo backend slice: shared bookings, today's intake session and queue.
+-- Synthetic data only. The API has no authentication in this slice.
+-- ---------------------------------------------------------------------------
+
+-- Where a booking came from. Bookings made before this column existed were staff bookings.
+ALTER TABLE appointments
+    ADD COLUMN source TEXT NOT NULL DEFAULT 'staff',
+    ADD CONSTRAINT appointments_valid_source CHECK (source IN ('staff', 'online'));
+
+-- Placeholder demo accounts so appointments.clinician_id and created_by have values.
+-- The hash is deliberately not a real hash: these rows cannot be used to sign in.
+INSERT INTO users (id, username, full_name, password_hash, role) VALUES
+    ('00000000-0000-4000-8000-0000000000d1', 'demo.doctor', 'Dr. Maya Reyes (sample clinician)', 'DEMO-PLACEHOLDER-NOT-A-REAL-HASH', 'admin_doctor'),
+    ('00000000-0000-4000-8000-0000000000a1', 'demo.attendant', 'Demo Attendant (sample)', 'DEMO-PLACEHOLDER-NOT-A-REAL-HASH', 'attendant_secretary');
+
+-- Patient numbers for patients created through check-in or booking (PT-10500, PT-10501, ...).
+CREATE SEQUENCE patient_number_seq START WITH 10500;
+
+-- Days the doctor has opened for online booking.
+CREATE TABLE booking_days (
+    day DATE PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One intake (QR check-in) session per clinic date. The token is the shared, unguessable QR credential.
+-- status is the manual state; ended records that the doctor ended the day. Expiry is derived from closes_at.
+CREATE TABLE intake_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    clinic_date DATE NOT NULL UNIQUE,
+    token TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'open',
+    closes_at TIME,
+    ended BOOLEAN NOT NULL DEFAULT FALSE,
+    rotated_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT intake_sessions_valid_status CHECK (status IN ('open', 'paused', 'closed')),
+    CONSTRAINT intake_sessions_token_length CHECK (char_length(token) >= 32),
+    CONSTRAINT intake_sessions_ended_is_closed CHECK (NOT ended OR status = 'closed')
+);
+
+-- Per-date, per-lane counters. Ticket numbers are allocated by upserting the counter row inside the
+-- check-in transaction, so the row lock serializes concurrent check-ins and numbers never collide.
+CREATE TABLE queue_counters (
+    clinic_date DATE NOT NULL,
+    lane TEXT NOT NULL,
+    last_number INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (clinic_date, lane),
+    CONSTRAINT queue_counters_valid_lane CHECK (lane IN ('urgent', 'priority', 'regular')),
+    CONSTRAINT queue_counters_non_negative CHECK (last_number >= 0)
+);
+
+-- Today's queue tickets. A dedicated table rather than visits: visits model the clinical encounter with
+-- its own status/timestamp constraints (in_triage/waiting/in_progress/completed), while a ticket has a
+-- separate waiting/called/completed status plus a stage, a lane and the patient's own check-in words.
+-- Triage details, consultations and prescriptions stay in the browser for now.
+CREATE TABLE queue_entries (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    clinic_date DATE NOT NULL,
+    lane TEXT NOT NULL,
+    lane_seq INTEGER NOT NULL,
+    number TEXT NOT NULL,
+    seq BIGINT GENERATED ALWAYS AS IDENTITY,
+    patient_id UUID NOT NULL REFERENCES patients(id) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    birth_date DATE NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    stage TEXT NOT NULL DEFAULT 'ready',
+    reported_allergy_status allergy_status NOT NULL DEFAULT 'unknown',
+    reported_allergy TEXT NOT NULL DEFAULT '',
+    reported_reason TEXT,
+    reported_symptoms TEXT,
+    added_by TEXT,
+    encounter_id TEXT,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT queue_entries_number_unique_per_date UNIQUE (clinic_date, number),
+    CONSTRAINT queue_entries_lane_seq_unique UNIQUE (clinic_date, lane, lane_seq),
+    CONSTRAINT queue_entries_valid_lane CHECK (lane IN ('urgent', 'priority', 'regular')),
+    CONSTRAINT queue_entries_positive_seq CHECK (lane_seq > 0),
+    CONSTRAINT queue_entries_valid_status CHECK (status IN ('waiting', 'called', 'completed')),
+    CONSTRAINT queue_entries_valid_stage CHECK (stage IN ('triage', 'ready', 'consulting', 'complete')),
+    CONSTRAINT queue_entries_complete_matches_status CHECK ((status = 'completed') = (stage = 'complete')),
+    CONSTRAINT queue_entries_valid_added_by CHECK (added_by IS NULL OR added_by IN ('Doctor', 'Attendant')),
+    CONSTRAINT queue_entries_reason_length CHECK (reported_reason IS NULL OR char_length(reported_reason) <= 160),
+    CONSTRAINT queue_entries_symptoms_length CHECK (reported_symptoms IS NULL OR char_length(reported_symptoms) <= 500),
+    CONSTRAINT queue_entries_known_allergy_details CHECK (reported_allergy_status <> 'known' OR btrim(reported_allergy) <> '')
+);
+
+-- The clinic has one doctor: at most one ticket is being consulted and one is called per clinic date.
+CREATE UNIQUE INDEX queue_entries_one_consulting_idx ON queue_entries (clinic_date) WHERE stage = 'consulting';
+CREATE UNIQUE INDEX queue_entries_one_called_idx ON queue_entries (clinic_date) WHERE status = 'called';
+CREATE INDEX queue_entries_date_order_idx ON queue_entries (clinic_date, seq);
+CREATE INDEX queue_entries_patient_idx ON queue_entries (patient_id);
+CREATE INDEX patients_date_of_birth_idx ON patients (date_of_birth);
