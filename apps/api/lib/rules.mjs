@@ -281,6 +281,18 @@ export function onlineBookingError(candidate, state) {
   return null
 }
 
+// A patient finding their own bookings without an account: the same name and date of birth that identify a patient,
+// plus the contact number on file. All three must match; nothing about other patients is ever returned.
+export function parsePatientLookup(input) {
+  const body = requireObject(input)
+  const name = text(body, 'name', { required: true, max: NAME_MAX_LENGTH, label: 'Name' })
+  const phone = text(body, 'phone', { required: true, max: PHONE_MAX_LENGTH, label: 'Phone' })
+  if (!/\d/.test(phone)) throw new ApiError(400, 'invalid_input', 'Phone must contain a digit.', { field: 'phone' })
+  const birthDate = text(body, 'birthDate', { required: true, label: 'Date of birth' })
+  if (!isDateKey(birthDate)) throw new ApiError(400, 'invalid_input', 'Enter a valid date of birth (YYYY-MM-DD).', { field: 'birthDate' })
+  return { name, phone, birthDate }
+}
+
 // Decorates an online reason the way the browser demo does, so calendars read the same.
 export function onlineReason(reason) {
   return reason ? `Online booking · ${reason}` : 'Online booking'
@@ -327,6 +339,15 @@ export function parseQueuePatch(input) {
   }
   if (Object.keys(patch).length === 0) throw new ApiError(400, 'invalid_input', 'Send status, stage or encounterId.')
   return patch
+}
+
+// What any patient may see of today's line (SRS QUE-04): the number being served and how many are waiting. No names.
+// Mirrors the browser's nowServing and waitingOrder: the ticket in consultation, else the called one, is being served;
+// waiting tickets that are ready for the doctor are counted.
+export function queueSummary(rows) {
+  const serving = rows.find((row) => row.stage === 'consulting') ?? rows.find((row) => row.status === 'called')
+  const waiting = rows.filter((row) => row.status === 'waiting' && (row.stage === 'ready' || row.stage === 'triage')).length
+  return { serving: serving ? serving.number : null, waiting }
 }
 
 // Returns the resulting { status, stage } or throws a 409 for a transition the workflow does not allow.

@@ -116,14 +116,17 @@ export function ageFromBirthDate(birthDate: string, today = new Date()) {
   return age
 }
 
-export function hasAppointmentConflict(candidate: Pick<Appointment, 'date' | 'time' | 'duration'>, appointments: Appointment[]) {
+// A booked time without a status (the patient-facing availability list) is an active booking.
+export type BookedInterval = Pick<Appointment, 'date' | 'time' | 'duration'> & { status?: Appointment['status'] }
+
+export function hasAppointmentConflict(candidate: Pick<Appointment, 'date' | 'time' | 'duration'>, appointments: BookedInterval[]) {
   const minutes = (time: string) => {
     const [hours, mins] = time.split(':').map(Number)
     return hours * 60 + mins
   }
   const start = minutes(candidate.time)
   return appointments.some((appointment) => {
-    if (appointment.date !== candidate.date || !['scheduled', 'confirmed', 'checked_in'].includes(appointment.status)) return false
+    if (appointment.date !== candidate.date || !['scheduled', 'confirmed', 'checked_in'].includes(appointment.status ?? 'scheduled')) return false
     const otherStart = minutes(appointment.time)
     return start < otherStart + appointment.duration && start + candidate.duration > otherStart
   })

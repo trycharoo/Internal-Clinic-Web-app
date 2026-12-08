@@ -1,6 +1,6 @@
 import {
   ageFromBirthDate, dateKey, hasAppointmentConflict, isDateKey,
-  type AllergyDiscrepancy, type AllergyStatus, type Appointment, type MedicalRecord,
+  type AllergyDiscrepancy, type AllergyStatus, type Appointment, type BookedInterval, type MedicalRecord,
   type Patient, type Prescription, type QueueEntry, type QueueLane, type QueueSession,
 } from './clinic'
 
@@ -535,7 +535,7 @@ export const ONLINE_VISIT_MINUTES = 30
 export type SlotStatus = 'open' | 'booked' | 'passed' | 'not-accepting'
 export type DaySlot = { time: string; status: SlotStatus }
 
-export function dayAvailability(date: string, appointments: Appointment[], options: { accepting: boolean; now: Date }): DaySlot[] {
+export function dayAvailability(date: string, appointments: BookedInterval[], options: { accepting: boolean; now: Date }): DaySlot[] {
   const today = dateKey(options.now)
   const nowMinutes = minutesOfDay(options.now)
   return appointmentStartTimes().map((time) => {

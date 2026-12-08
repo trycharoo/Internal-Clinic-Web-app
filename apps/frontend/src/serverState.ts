@@ -36,18 +36,25 @@ export function usePolledResource<T>(load: (() => Promise<T>) | null, key: strin
     }
     let active = true
     let sequence = 0
+    // Requests still waiting for an answer. A scheduled read is skipped while one is pending, so a server slower than
+    // the interval still gets its answer shown instead of every answer being superseded by the next tick.
+    let pending = 0
     const runNow = () => {
-      const run = ++sequence
       const request = loadRef.current
       if (!request) return
-      request().then((data) => {
+      const run = ++sequence
+      pending += 1
+      // Wrapped so a loader that throws synchronously still settles, and polling never stalls on a stuck count.
+      ;(async () => request())().then((data) => {
         if (active && run === sequence) setState({ data, error: null })
       }, (error: unknown) => {
         if (active && run === sequence) setState({ data: undefined, error: asApiError(error) })
+      }).finally(() => {
+        pending -= 1
       })
     }
     const runIfVisible = () => {
-      if (!document.hidden) runNow()
+      if (!document.hidden && pending === 0) runNow()
     }
     reloadRef.current = runNow
     runIfVisible()

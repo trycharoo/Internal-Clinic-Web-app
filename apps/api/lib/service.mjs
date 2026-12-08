@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import {
   ApiError, ageFromBirthDate, appointmentTransitionAllowed, buildCheckInUrl, clinicNow, intakeStatus, isTokenShape, isUuid,
   laneForAge, nextQueueState, normalizeName, onlineBookingError, onlineReason, parseAppointmentPatch, parseBooking,
-  parseBookingDays, parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parseQueuePatch, phoneDigits, ticketNumber,
+  parseBookingDays, parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parsePatientLookup, parseQueuePatch, phoneDigits,
+  queueSummary, ticketNumber, ACTIVE_APPOINTMENT_STATUSES,
 } from './rules.mjs'
 
 // Fixed ids seeded by apps/api/db/init.sql. The demo has one sample clinician and no authentication.
@@ -76,6 +77,16 @@ export function createClinicService({ pool, timeZone, publicAppUrl = null, now =
     }
   }
 
+  // The same refusal before and inside the check-in transaction, so a pause, end or closing time is reported as itself.
+  function assertCheckInOpen(status) {
+    if (status === 'open') return
+    throw new ApiError(409, `intake_${status}`, {
+      paused: 'Check-in is paused. Please ask the clinic staff.',
+      closed: 'Check-in has ended for today. Please ask the clinic staff.',
+      expired: 'Check-in has closed for today. Please ask the clinic staff.',
+    }[status])
+  }
+
   const sessionResponse = (row) => row
     ? { session: presentSession(row), checkInUrl: buildCheckInUrl(publicAppUrl, row.token) }
     : { session: null, checkInUrl: null }
@@ -147,6 +158,39 @@ export function createClinicService({ pool, timeZone, publicAppUrl = null, now =
          WHERE a.start_time >= ($2::date)::timestamp AT TIME ZONE $1::text
            AND a.start_time < (($3::date + 1)::timestamp AT TIME ZONE $1::text)
          ORDER BY a.start_time, a.id`, [timeZone, from, to])
+      return { appointments: result.rows.map(presentAppointment) }
+    },
+
+    // Public: the booked times in a range, for patients choosing a slot. Only date, time and length; never who or why.
+    async listAvailability(query) {
+      const { from, to } = parseDateRange(query, clinicToday().date)
+      const result = await pool.query(
+        `SELECT to_char(start_time AT TIME ZONE $1::text, 'YYYY-MM-DD') AS date,
+                to_char(start_time AT TIME ZONE $1::text, 'HH24:MI') AS time,
+                (extract(epoch FROM end_time - start_time) / 60)::int AS duration
+           FROM appointments
+          WHERE status = ANY($4::text[])
+            AND start_time >= ($2::date)::timestamp AT TIME ZONE $1::text
+            AND start_time < (($3::date + 1)::timestamp AT TIME ZONE $1::text)
+          ORDER BY start_time`, [timeZone, from, to, ACTIVE_APPOINTMENT_STATUSES])
+      return { booked: result.rows.map((row) => ({ date: row.date, time: row.time, duration: row.duration })) }
+    },
+
+    // Public: one patient's own bookings from today on. Name and date of birth identify the patient, and the contact
+    // number on file must also match. No match returns an empty list, so the answer never confirms who is a patient.
+    async findOwnAppointments(body) {
+      const lookup = parsePatientLookup(body)
+      const candidates = await pool.query('SELECT id, full_name, contact_number FROM patients WHERE date_of_birth = $1', [lookup.birthDate])
+      const wanted = normalizeName(lookup.name)
+      const digits = phoneDigits(lookup.phone)
+      const ids = candidates.rows
+        .filter((row) => normalizeName(row.full_name) === wanted && phoneDigits(row.contact_number) === digits)
+        .map((row) => row.id)
+      if (!ids.length) return { appointments: [] }
+      const result = await pool.query(
+        `${APPOINTMENT_SELECT}
+         WHERE a.patient_id = ANY($2::uuid[]) AND a.start_time >= ($3::date)::timestamp AT TIME ZONE $1::text
+         ORDER BY a.start_time, a.id LIMIT 100`, [timeZone, ids, clinicToday().date])
       return { appointments: result.rows.map(presentAppointment) }
     },
 
@@ -264,21 +308,14 @@ export function createClinicService({ pool, timeZone, publicAppUrl = null, now =
       const details = await (async () => {
         const row = await sessionForToday(pool)
         if (!row || row.token !== token) throw new ApiError(404, 'invalid_token', 'This check-in code is not valid.')
-        const status = presentSession(row).status
-        if (status !== 'open') {
-          throw new ApiError(409, `intake_${status}`, {
-            paused: 'Check-in is paused. Please ask the clinic staff.',
-            closed: 'Check-in has ended for today. Please ask the clinic staff.',
-            expired: 'Check-in has closed for today. Please ask the clinic staff.',
-          }[status])
-        }
+        assertCheckInOpen(presentSession(row).status)
         return parseCheckIn(body, today.date)
       })()
       const { entry, created } = await withTransaction(async (client) => {
         // Re-check inside the transaction so a pause or rotation that just happened is honoured.
-        const current = await client.query('SELECT token, status, ended FROM intake_sessions WHERE clinic_date = $1 FOR SHARE', [today.date])
+        const current = await client.query(`SELECT ${SESSION_COLUMNS} FROM intake_sessions WHERE clinic_date = $1 FOR SHARE`, [today.date])
         if (!current.rowCount || current.rows[0].token !== token) throw new ApiError(404, 'invalid_token', 'This check-in code is not valid.')
-        if (current.rows[0].status !== 'open' || current.rows[0].ended) throw new ApiError(409, 'intake_paused', 'Check-in is paused. Please ask the clinic staff.')
+        assertCheckInOpen(presentSession(current.rows[0]).status)
         const patientId = await findOrCreatePatient(client, details)
         const duplicate = await findOpenTicket(client, today.date, details)
         if (duplicate) return { entry: presentEntry(duplicate), created: false }
@@ -296,6 +333,13 @@ export function createClinicService({ pool, timeZone, publicAppUrl = null, now =
       const date = clinicToday().date
       const result = await pool.query(`SELECT ${ENTRY_COLUMNS} FROM queue_entries WHERE clinic_date = $1 ORDER BY joined_at, seq`, [date])
       return { date, entries: result.rows.map(presentEntry) }
+    },
+
+    // Public: the number being served and how many are waiting, never names (SRS QUE-04).
+    async todayQueueSummary() {
+      const date = clinicToday().date
+      const result = await pool.query('SELECT number, status, stage FROM queue_entries WHERE clinic_date = $1 ORDER BY joined_at, seq', [date])
+      return { date, ...queueSummary(result.rows) }
     },
 
     async addManualEntry(body) {

@@ -404,6 +404,33 @@ export function createFakeClinicApi(options: { now?: () => Date; timeZone?: stri
         return { status: 200, body: { dates: bookingDays } }
       }
     }
+    if (path === '/api/availability' && method === 'GET') {
+      const { from, to } = rangeOf(url)
+      const booked = appointments
+        .filter((item) => item.date >= from && item.date <= to && ['scheduled', 'confirmed', 'checked_in'].includes(item.status))
+        .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))
+        .map((item) => ({ date: item.date, time: item.time, duration: item.duration }))
+      return { status: 200, body: { booked } }
+    }
+    if (path === '/api/appointments/mine' && method === 'POST') {
+      const name = text(body, 'name', MAX_NAME)
+      const phone = text(body, 'phone', MAX_PHONE)
+      if (!name) throw invalid('name', 'Name is required.')
+      if (!phone || !/\d/.test(phone)) throw invalid('phone', 'Phone is required and must contain a digit.')
+      if (!isDateKey(body.birthDate)) throw invalid('birthDate', 'Enter a valid date of birth (YYYY-MM-DD).')
+      const birthDate = body.birthDate
+      const own = appointments
+        .filter((item) => normalizeName(item.patientName) === normalizeName(name) && item.birthDate === birthDate
+          && digits(item.phone) === digits(phone) && item.date >= today())
+        .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))
+      return { status: 200, body: { appointments: own.map(appointmentView) } }
+    }
+    if (path === '/api/queue/today/summary' && method === 'GET') {
+      const rows = tickets.filter((item) => item.date === today())
+      const serving = rows.find((item) => item.stage === 'consulting') ?? rows.find((item) => item.status === 'called')
+      const waiting = rows.filter((item) => item.status === 'waiting' && (item.stage === 'ready' || item.stage === 'triage')).length
+      return { status: 200, body: { date: today(), serving: serving ? serving.number : null, waiting } }
+    }
     if (path === '/api/appointments') {
       if (method === 'GET') {
         const { from, to } = rangeOf(url)

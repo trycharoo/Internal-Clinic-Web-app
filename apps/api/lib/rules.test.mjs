@@ -3,7 +3,8 @@ import { describe, it } from 'node:test'
 import {
   ApiError, addDaysToKey, ageFromBirthDate, appointmentStartTimes, appointmentTransitionAllowed, buildCheckInUrl, clinicNow,
   intakeStatus, isDateKey, laneForAge, nextQueueState, normalizeName, onlineBookingError, parseBooking, parseBookingDays,
-  parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parseQueuePatch, phoneDigits, ticketNumber,
+  parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parsePatientLookup, parseQueuePatch, phoneDigits, queueSummary,
+  ticketNumber,
 } from './rules.mjs'
 
 const today = '2026-12-08'
@@ -239,5 +240,29 @@ describe('queue transitions', () => {
     rejects(() => parseQueuePatch({ stage: 'done' }), 'stage')
     rejects(() => parseQueuePatch({ encounterId: '' }), 'encounterId')
     rejects(() => parseQueuePatch([]))
+  })
+})
+
+describe('patient-facing views without names', () => {
+  it('summarizes the queue as the number being served and the waiting count', () => {
+    const rows = [
+      { number: 'R-001', status: 'completed', stage: 'complete' },
+      { number: 'R-002', status: 'called', stage: 'ready' },
+      { number: 'P-001', status: 'waiting', stage: 'consulting' },
+      { number: 'R-003', status: 'waiting', stage: 'ready' },
+      { number: 'R-004', status: 'waiting', stage: 'triage' },
+    ]
+    // Consultation wins over a called ticket; only waiting tickets ready for the doctor are counted.
+    assert.deepEqual(queueSummary(rows), { serving: 'P-001', waiting: 2 })
+    assert.deepEqual(queueSummary(rows.filter((row) => row.stage !== 'consulting')), { serving: 'R-002', waiting: 2 })
+    assert.deepEqual(queueSummary([]), { serving: null, waiting: 0 })
+  })
+  it('requires name, a phone with a digit and a valid date of birth to look up own bookings', () => {
+    assert.deepEqual(parsePatientLookup({ name: ' Sofia Reyes ', phone: '0917 555 0101', birthDate: '1988-04-12' }),
+      { name: 'Sofia Reyes', phone: '0917 555 0101', birthDate: '1988-04-12' })
+    rejects(() => parsePatientLookup({ phone: '0917', birthDate: '1988-04-12' }), 'name')
+    rejects(() => parsePatientLookup({ name: 'Sofia', phone: 'none', birthDate: '1988-04-12' }), 'phone')
+    rejects(() => parsePatientLookup({ name: 'Sofia', phone: '0917', birthDate: '1988-02-30' }), 'birthDate')
+    rejects(() => parsePatientLookup(null))
   })
 })

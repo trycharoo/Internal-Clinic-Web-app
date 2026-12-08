@@ -584,4 +584,55 @@ describe('SRS QUE-04 and QUE-05: queue lanes and manual entry', () => {
     expect(sent?.[0]).toBe('/api/queue/q-call')
     expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ status: 'called' })
   })
+
+  it('writes nothing to the chart when the server refuses to complete the visit', async () => {
+    const user = createUser()
+    renderDemo()
+    await openQueue(user)
+    await user.click(screen.getByRole('button', { name: 'Generate today’s QR' }))
+    await joinPreview(user, 'Alice Santos', '09171234567')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('R-001'))
+    await user.click(screen.getByRole('button', { name: 'Back to clinic' }))
+    await user.click(await screen.findByRole('button', { name: 'Start consultation' }))
+    const consultation = within(await screen.findByRole('dialog', { name: 'Complete visit' }))
+    const chartsBefore = savedPatients()
+    await user.type(consultation.getByRole('textbox', { name: /Assessment \/ diagnosis/ }), 'Tension headache')
+    await user.type(consultation.getByRole('textbox', { name: /Consultation notes/ }), 'Rest and hydration discussed')
+    await user.click(consultation.getByRole('checkbox', { name: /reviewed the allergy information/ }))
+    await user.selectOptions(consultation.getByRole('combobox', { name: /Confirmed allergy status/ }), 'none')
+    expect(consultation.getByRole('button', { name: 'Save visit to patient history' })).toBeEnabled()
+
+    // Another device finished this ticket first: the server refuses, and this browser must not record a visit.
+    const ticketId = savedQueue().entries[0].id
+    testClinic.failNext('PATCH', `/api/queue/${ticketId}`, { status: 409, body: { code: 'invalid_transition', detail: 'A completed ticket cannot be changed.' } })
+    await user.click(consultation.getByRole('button', { name: 'Save visit to patient history' }))
+    expect(await screen.findByText('That change is not allowed for this ticket right now. Refresh the queue and try again.')).toBeInTheDocument()
+    expect(savedPatients()).toEqual(chartsBefore)
+    expect(savedPatients().every((item) => item.records.every((record) => record.diagnosis !== 'Tension headache'))).toBe(true)
+    expect(savedQueue().entries[0]).toMatchObject({ status: 'waiting', stage: 'consulting' })
+  })
+
+  it('keeps an error message on screen for its full time even when it follows an info message', async () => {
+    // Regression: every message's timer cleared whichever message was showing, so an info message's 2.8 s timer hid a
+    // later error after a fraction of its 5.2 s.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      const user = createUser({ advanceTimers: vi.advanceTimersByTime })
+      renderDemo()
+      await openQueue(user)
+      await user.click(screen.getByRole('button', { name: 'Generate today’s QR' }))
+      expect(await screen.findByText('Today’s QR code is ready. Check-in is open.')).toBeInTheDocument()
+      testClinic.failNext('POST', '/api/intake/today', { status: 500, body: { code: 'internal_error', detail: 'Something went wrong.' } })
+      await user.click(await screen.findByRole('button', { name: 'Pause check-in' }))
+      const message = 'The clinic server had a problem. Nothing has been confirmed. Try again in a moment.'
+      expect(await screen.findByText(message)).toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(screen.getByText(message)).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
+      expect(screen.queryByText(message)).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

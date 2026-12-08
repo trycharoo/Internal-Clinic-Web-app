@@ -116,4 +116,22 @@ describe('usePolledResource', () => {
     await act(async () => resolveSlow('older'))
     expect(result.current.data).toBe('newer')
   })
+
+  it('shows the answer of a server slower than the poll interval instead of superseding it on every tick', async () => {
+    // Regression: each tick used to start a new request and discard the pending one, so with answers slower than the
+    // interval no answer was ever shown and the view stayed on "loading".
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const answerAfter = POLL_INTERVAL_MS * 2 + 500
+    const load = vi.fn(() => new Promise<string>((resolve) => { setTimeout(() => resolve(`answer ${load.mock.calls.length}`), answerAfter) }))
+    const { result } = renderHook(() => usePolledResource(load, 'k'))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2) })
+    expect(load).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(answerAfter - POLL_INTERVAL_MS * 2) })
+    expect(result.current.data).toBe('answer 1')
+
+    // Polling resumes once the answer has arrived.
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS) })
+    expect(load).toHaveBeenCalledTimes(2)
+  })
 })

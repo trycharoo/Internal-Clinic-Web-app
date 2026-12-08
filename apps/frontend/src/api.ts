@@ -42,6 +42,10 @@ export type AppointmentInput = {
   source: 'staff' | 'online'
 }
 
+export type BookedTime = { date: string; time: string; duration: number }
+export type PatientIdentity = { name: string; phone: string; birthDate: string }
+export type QueueSummary = { date: string; serving: string | null; waiting: number }
+
 export type TicketLane = 'urgent' | 'priority' | 'regular'
 export type TicketStage = 'triage' | 'ready' | 'consulting' | 'complete'
 export type ServerTicket = {
@@ -333,6 +337,27 @@ export function listAppointments(from: string, to: string): Promise<ServerAppoin
   })
 }
 
+// Booked times only (no names, reasons or ids), for patients choosing a slot.
+export function getAvailability(from: string, to: string): Promise<BookedTime[]> {
+  return request('GET', `/api/availability?from=${enc(from)}&to=${enc(to)}`, (payload) => {
+    const list = record(payload).booked
+    if (!Array.isArray(list)) invalid()
+    return list.map((value) => {
+      const item = record(value)
+      return { date: str(item.date), time: str(item.time), duration: typeof item.duration === 'number' ? item.duration : invalid() }
+    })
+  })
+}
+
+// A patient's own upcoming bookings. The server answers only when name, date of birth and phone all match.
+export function findOwnAppointments(identity: PatientIdentity): Promise<ServerAppointment[]> {
+  return request('POST', '/api/appointments/mine', (payload) => {
+    const list = record(payload).appointments
+    if (!Array.isArray(list)) invalid()
+    return list.map(parseAppointment)
+  }, identity)
+}
+
 export function createAppointment(input: AppointmentInput): Promise<ServerAppointment> {
   return request('POST', '/api/appointments', (payload) => parseAppointment(record(payload).appointment), input)
 }
@@ -352,6 +377,16 @@ export function listQueue(): Promise<{ date: string; entries: ServerTicket[] }> 
     const item = record(payload)
     if (!Array.isArray(item.entries)) invalid()
     return { date: str(item.date), entries: item.entries.map(parseTicket) }
+  })
+}
+
+// Today's line as any patient may see it: the number being served and how many are waiting. No names.
+export function getQueueSummary(): Promise<QueueSummary> {
+  return request('GET', '/api/queue/today/summary', (payload) => {
+    const item = record(payload)
+    const serving = item.serving === null ? null : str(item.serving)
+    if (typeof item.waiting !== 'number') invalid()
+    return { date: str(item.date), serving, waiting: item.waiting }
   })
 }
 

@@ -116,6 +116,34 @@ describe('appointments', () => {
   it('allows an appointment that starts exactly when another ends', async () => {
     assert.equal((await book({ time: '09:30' })).status, 201)
   })
+  it('shows patients only the booked times, never who booked or why, and frees a cancelled time', async () => {
+    const day = farDate()
+    const booked = (await call('POST', '/api/appointments', { ...person(), date: day, time: '10:00', duration: 45, reason: 'Private reason' })).body.appointment
+    await call('POST', '/api/appointments', { ...person(), date: day, time: '11:00', duration: 30 })
+    const availability = await call('GET', `/api/availability?from=${day}&to=${day}`)
+    assert.equal(availability.status, 200)
+    assert.deepEqual(availability.body, { booked: [{ date: day, time: '10:00', duration: 45 }, { date: day, time: '11:00', duration: 30 }] })
+    assert.equal(JSON.stringify(availability.body).includes('Synthetic'), false)
+    assert.equal(JSON.stringify(availability.body).includes('Private reason'), false)
+    await call('PATCH', `/api/appointments/${booked.id}`, { status: 'cancelled' })
+    assert.deepEqual((await call('GET', `/api/availability?from=${day}&to=${day}`)).body.booked.map((item) => item.time), ['11:00'])
+    assert.equal((await call('GET', '/api/availability?from=2027-02-30')).status, 400)
+  })
+  it('returns a patient their own bookings only when name, date of birth and phone all match', async () => {
+    const day = farDate()
+    const me = person()
+    const mine = (await call('POST', '/api/appointments', { ...me, date: day, time: '13:00', duration: 30 })).body.appointment
+    await call('POST', '/api/appointments', { ...person(), date: day, time: '14:00', duration: 30 })
+    const lookup = (overrides = {}) => call('POST', '/api/appointments/mine', { name: me.name, phone: me.phone, birthDate: me.birthDate, ...overrides })
+    const found = await lookup({ name: `  ${me.name.toUpperCase()} `, phone: me.phone.replace(/(\d{4})/, '$1 ') })
+    assert.equal(found.status, 200)
+    assert.deepEqual(found.body.appointments.map((item) => item.id), [mine.id])
+    // A different phone or birth date reveals nothing, not even whether the patient exists.
+    assert.deepEqual((await lookup({ phone: '0999 000 0000' })).body, { appointments: [] })
+    assert.deepEqual((await lookup({ birthDate: '1970-01-01' })).body, { appointments: [] })
+    assert.equal((await lookup({ phone: 'none' })).status, 400)
+    assert.equal((await call('GET', '/api/appointments/mine')).status, 405)
+  })
   it('lets only one of several simultaneous bookings for a slot succeed', async () => {
     const slot = farDate()
     const results = await Promise.all(Array.from({ length: 6 }, () => call('POST', '/api/appointments', { ...person(), date: slot, time: '14:00', duration: 30 })))
@@ -451,6 +479,18 @@ describe('queue', () => {
     assert.equal((await patch(b.id, { status: 'called' })).status, 200)
     assert.equal((await patch(b.id, { status: 'waiting' })).status, 200)
     ticket = a
+  })
+  it('gives patients a names-free summary: the number being served and how many are waiting', async () => {
+    const next = (await manual()).body.entry
+    await patch(next.id, { status: 'called' })
+    const summary = await call('GET', '/api/queue/today/summary')
+    assert.equal(summary.status, 200)
+    assert.deepEqual(Object.keys(summary.body).sort(), ['date', 'serving', 'waiting'])
+    const entries = (await call('GET', '/api/queue/today')).body.entries
+    const consulting = entries.find((entry) => entry.stage === 'consulting')
+    const waiting = entries.filter((entry) => entry.status === 'waiting' && ['ready', 'triage'].includes(entry.stage)).length
+    assert.deepEqual(summary.body, { date: today, serving: consulting ? consulting.number : next.number, waiting })
+    await patch(next.id, { status: 'waiting' })
   })
   it('moves a ticket through consultation and completes it with its encounter id', async () => {
     const consulting = await patch(ticket.id, { stage: 'consulting' })

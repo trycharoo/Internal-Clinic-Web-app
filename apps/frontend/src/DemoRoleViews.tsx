@@ -1,6 +1,6 @@
 import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, HeartHandshake, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { ApiError, listAppointments, type ServerAppointment } from './api'
+import { ApiError, findOwnAppointments, getAvailability, type PatientIdentity, type ServerAppointment } from './api'
 import { usePolledResource } from './serverState'
 import { ServerErrorBanner, ServerLoading } from './ServerStatus'
 import { dateKey, isDateKey, type Appointment, type Patient, type QueueSession } from './clinic'
@@ -22,7 +22,7 @@ function DemoFooter() {
   return <footer className="role-demo-footer"><span>Northstar Clinic · Synthetic demo data</span><span>Bookings and today’s queue are shared through the clinic server</span></footer>
 }
 
-export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeState, intakeError, onRetryIntake, queueSummary, patientName, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
+export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeState, intakeError, onRetryIntake, queueSummary, patient, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
   onSignOut: () => void
   onCheckIn: () => void
   queueAvailable: boolean
@@ -31,7 +31,8 @@ export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeSt
   onRetryIntake: () => void
   // Today's line as any patient may see it: the current number and how many are waiting. No names.
   queueSummary: { serving: string | null; waiting: number } | null
-  patientName: string
+  // The signed-in sample patient's identity, used only to look up their own bookings.
+  patient: PatientIdentity | null
   acceptingDates: string[] | undefined
   daysState: ViewState
   daysError: ApiError | null
@@ -63,7 +64,7 @@ export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeSt
         <p className="role-demo-small-note">Use synthetic details in this demo. Your check-in is sent to the clinic server.</p>
       </section>
 
-      <PatientBookingCard patientName={patientName} acceptingDates={acceptingDates} daysState={daysState} daysError={daysError} onRetryDays={onRetryDays} onBookOnline={onBookOnline} />
+      <PatientBookingCard patient={patient} acceptingDates={acceptingDates} daysState={daysState} daysError={daysError} onRetryDays={onRetryDays} onBookOnline={onBookOnline} />
 
       <section className="role-demo-visit-guide" aria-labelledby="patient-demo-guide-heading">
         <h2 id="patient-demo-guide-heading">A simple path to your visit</h2>
@@ -86,13 +87,11 @@ function dateTile(value: string) {
 
 const slotLabels: Record<SlotStatus, string> = { open: 'Open', booked: 'Booked', passed: 'Passed', 'not-accepting': 'Not open online' }
 
-function sameName(a: string, b: string) {
-  return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()
-}
-
 // Patients see whether each time is free on a chosen day. The server's booked times show as booked, never with a name.
-function PatientBookingCard({ patientName, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
-  patientName: string
+// The page asks the server for booked times only, and for this patient's own bookings by identity. It never receives
+// another patient's name, reason or booking id.
+function PatientBookingCard({ patient, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
+  patient: PatientIdentity | null
   acceptingDates: string[] | undefined
   daysState: ViewState
   daysError: ApiError | null
@@ -102,7 +101,9 @@ function PatientBookingCard({ patientName, acceptingDates, daysState, daysError,
   const now = new Date()
   const today = dateKey(now)
   const horizon = dateKey(addDays(now, ONLINE_BOOKING_DAYS))
-  const bookings = usePolledResource(() => listAppointments(today, horizon), `patient-bookings:${today}`)
+  const bookedTimes = usePolledResource(() => getAvailability(today, horizon), `patient-availability:${today}`)
+  const identityKey = patient ? `${patient.name}|${patient.phone}|${patient.birthDate}` : ''
+  const own = usePolledResource(patient ? () => findOwnAppointments(patient) : null, `patient-own:${identityKey}`)
   const [date, setDate] = useState(today)
   const [selectedTime, setSelectedTime] = useState('')
   const [reason, setReason] = useState('')
@@ -110,14 +111,15 @@ function PatientBookingCard({ patientName, acceptingDates, daysState, daysError,
   const [confirmation, setConfirmation] = useState('')
   const [sending, setSending] = useState(false)
   const accepting = acceptingDates?.includes(date) ?? false
-  const booked: ServerAppointment[] = bookings.data ?? []
-  const bookingsReady = bookings.data !== undefined && bookings.error === null
+  const bookingsReady = bookedTimes.data !== undefined && bookedTimes.error === null
+  const ownReady = own.data !== undefined && own.error === null
   const daysReady = daysState === 'ready'
   const ready = bookingsReady && daysReady
-  const slots = ready ? dayAvailability(date, booked, { accepting, now }) : []
-  const upcoming = booked
-    .filter((item) => sameName(item.patientName, patientName) && item.status !== 'cancelled' && item.date >= today)
+  const slots = ready ? dayAvailability(date, bookedTimes.data ?? [], { accepting, now }) : []
+  const upcoming: ServerAppointment[] = (own.data ?? [])
+    .filter((item) => item.status !== 'cancelled' && item.date >= today)
     .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))
+  const reloadBookings = () => { bookedTimes.reload(); own.reload() }
 
   function chooseDate(next: string) {
     if (!isDateKey(next)) return
@@ -135,14 +137,14 @@ function PatientBookingCard({ patientName, acceptingDates, daysState, daysError,
     setSending(false)
     if (result.error) {
       setError(result.error)
-      bookings.reload()
+      reloadBookings()
       return
     }
     setConfirmation(`Booked for ${longDate(date)} at ${formatTime(selectedTime)}. Reference ${result.reference}. Please confirm your arrival at reception.`)
     setSelectedTime('')
     setReason('')
     setError('')
-    bookings.reload()
+    reloadBookings()
   }
 
   return <section className="role-demo-surface patient-booking-card" aria-label="Book online">
@@ -153,8 +155,8 @@ function PatientBookingCard({ patientName, acceptingDates, daysState, daysError,
         <span className={`role-demo-intake-status ${accepting ? 'is-open' : ''}`}><span />{accepting ? 'Accepting bookings' : 'Not accepting bookings'}</span>
       </div>
       {daysError && <ServerErrorBanner error={daysError} what="Online booking" onRetry={onRetryDays} />}
-      {bookings.error && <ServerErrorBanner error={bookings.error} what="Booked times" onRetry={bookings.reload} />}
-      {!ready && !daysError && !bookings.error && <ServerLoading what="available times" />}
+      {bookedTimes.error && <ServerErrorBanner error={bookedTimes.error} what="Booked times" onRetry={bookedTimes.reload} />}
+      {!ready && !daysError && !bookedTimes.error && <ServerLoading what="available times" />}
       {ready && <>
         <p className="patient-booking-status">{accepting ? 'Dr. Reyes is accepting online bookings on this day.' : 'Dr. Reyes is not accepting online bookings on this day. Booked times are shown so you can plan around them.'}</p>
         <ul className="patient-slot-legend" aria-label="What each time means">
@@ -182,7 +184,8 @@ function PatientBookingCard({ patientName, acceptingDates, daysState, daysError,
       {error && <p className="role-demo-form-error" role="alert">{error}</p>}
       {confirmation && <p className="role-demo-confirmation" role="status"><CheckCircle2 size={17} aria-hidden="true" />{confirmation}</p>}
       <h3>Your upcoming appointments</h3>
-      {!bookingsReady && !bookings.error ? <ServerLoading what="your appointments" /> : bookings.error ? null : upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => {
+      {own.error && <ServerErrorBanner error={own.error} what="Your appointments" onRetry={own.reload} />}
+      {!patient ? <p className="role-demo-small-note">Sign in to see your appointments.</p> : !ownReady && !own.error ? <ServerLoading what="your appointments" /> : own.error ? null : upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => {
         const tile = dateTile(item.date)
         return <li key={item.id}><time className="patient-upcoming-date" dateTime={item.date} aria-hidden="true"><span>{tile.month}</span><strong>{tile.day}</strong></time><div className="patient-upcoming-copy"><strong>{longDate(item.date)}</strong><span>{formatTime(item.time)} · {item.reason}</span></div><span className="patient-upcoming-badge">{appointmentLabels[item.status]}</span></li>
       })}</ul> : <p className="role-demo-small-note">You have no upcoming appointments.</p>}

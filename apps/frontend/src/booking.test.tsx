@@ -202,6 +202,14 @@ describe('SRS APT-07 to APT-09: online booking', () => {
     expect(bookingRegion().getByRole('button', { name: /11:00 AM · Not open online/ })).toBeDisabled()
     expect(bookingRegion().getByText(/not accepting online bookings on this day/)).toBeInTheDocument()
     expect(screen.queryByText(/Bea Cruz/)).not.toBeInTheDocument()
+    // Regression: the patient view used to download every booking, names included, and hide them on screen. It now
+    // reads only names-free routes, so no other patient's details reach this device at all.
+    const read = testClinic.state.requests.map((item) => `${item.method} ${item.path}`)
+    expect(read).toContain('GET /api/availability')
+    expect(read).toContain('POST /api/appointments/mine')
+    expect(read).toContain('GET /api/queue/today/summary')
+    expect(read).not.toContain('GET /api/appointments')
+    expect(read).not.toContain('GET /api/queue/today')
 
     testClinic.handle('PUT', '/api/booking-days', JSON.stringify({ dates: [today, tomorrow] }))
     cleanup()
@@ -375,7 +383,7 @@ describe('server-backed booking: conflicts, live updates, and an unreachable ser
   it('tells the patient the booked times cannot be shown, rather than showing every time as open', async () => {
     localStorage.setItem(storageKeys.patients, JSON.stringify([patient({ id: 'p-1001', name: 'Sofia Reyes', phone: '0917-555-0142', birthDate: '1994-05-12' }), secondPatient()]))
     testClinic.handle('PUT', '/api/booking-days', JSON.stringify({ dates: [tomorrow] }))
-    testClinic.failNext('GET', '/api/appointments')
+    testClinic.failNext('GET', '/api/availability')
     const user = createUser()
     render(<App />)
     await signIntoDemo(user, 'Patient')

@@ -33,6 +33,8 @@ function routes(clinic) {
     ['GET', '/api/booking-days', () => clinic.listBookingDays().then((body) => [200, body])],
     ['PUT', '/api/booking-days', ({ body }) => clinic.replaceBookingDays(body).then((result) => [200, result])],
     ['GET', '/api/appointments', ({ query }) => clinic.listAppointments(query).then((body) => [200, body])],
+    ['GET', '/api/availability', ({ query }) => clinic.listAvailability(query).then((body) => [200, body])],
+    ['POST', '/api/appointments/mine', ({ body }) => clinic.findOwnAppointments(body).then((body) => [200, body])],
     ['POST', '/api/appointments', ({ body }) => clinic.createAppointment(body).then((appointment) => [201, { appointment }])],
     ['PATCH', '/api/appointments/:id', ({ params, body }) => clinic.patchAppointment(params.id, body).then((appointment) => [200, { appointment }])],
     ['GET', '/api/intake/today', () => clinic.getTodaySession().then((body) => [200, body])],
@@ -40,7 +42,8 @@ function routes(clinic) {
     ['GET', '/api/intake/:token', ({ params }) => clinic.getPublicIntake(params.token).then((body) => [200, body])],
     ['POST', '/api/intake/:token/check-in', ({ params, body }) => clinic.checkIn(params.token, body).then(({ created, body: result }) => [created ? 201 : 200, result])],
     ['GET', '/api/queue/today', () => clinic.listTodayQueue().then((body) => [200, body])],
-    ['POST', '/api/queue/today', ({ body }) => clinic.addManualEntry(body).then((entry) => [201, { entry }])],
+    ['GET', '/api/queue/today/summary', () => clinic.todayQueueSummary().then((body) => [200, body])],
+    ['POST', '/api/queue/today',({ body }) => clinic.addManualEntry(body).then((entry) => [201, { entry }])],
     ['PATCH', '/api/queue/:id', ({ params, body }) => clinic.patchQueueEntry(params.id, body).then((entry) => [200, { entry }])],
   ]
 }

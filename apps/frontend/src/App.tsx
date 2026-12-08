@@ -10,7 +10,7 @@ import { demoPath, type DemoRole } from './demoLogin'
 import { PatientDemoPage, ReceptionDemoPage } from './DemoRoleViews'
 import { PublicCheckIn } from './PublicCheckIn'
 import {
-  ApiError, addQueueEntry, createAppointment, getBookingDays, getIntakeToday, intakeAction, listAppointments, listQueue,
+  ApiError, addQueueEntry, createAppointment, getBookingDays, getIntakeToday, getQueueSummary, intakeAction, listAppointments, listQueue,
   saveBookingDays, updateQueueEntry, userMessage, type IntakeToday, type ServerAppointment, type TicketPatch,
 } from './api'
 import { usePolledResource, type ServerView } from './serverState'
@@ -26,7 +26,7 @@ import {
  searchPatients, visibleDays, type IntakeStatus, type ManualQueueForm,
   formatTime, onlineBookingError, toggleOnlineDate, ONLINE_BOOKING_DAYS, ONLINE_VISIT_MINUTES, addDays, manualQueueError,
  REASON_MAX_LENGTH, queueRowAction, queueStatusLabel, entryLane, priorityReason, queueDisplayOrder,
-  nowServing, waitingOrder, closingTimeOptions, allergyAfterReview, reconcileAllergy, visitAllergyOutcome,
+  closingTimeOptions, allergyAfterReview, reconcileAllergy, visitAllergyOutcome,
   encounterPrescription, encounterRecord,
 } from './workflow'
 import {
@@ -41,7 +41,6 @@ type ModalName = 'walk-in' | 'appointment' | 'queue-add' | null
 const STORAGE_PATIENTS = 'northstar-demo-patients-v1'
 // The synthetic patient the demo Patient view is signed in as. Sign-in is a demo; it is not authentication.
 const PATIENT_DEMO_ID = 'p-1001'
-const PATIENT_DEMO_NAME = 'Sofia Reyes'
 
 // Bookings, booking days, the intake session and today's queue are on the clinic server. Charts stay in this browser.
 export type ViewState = 'loading' | 'error' | 'ready'
@@ -128,6 +127,7 @@ function App() {
   const [consultEntryId, setConsultEntryId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
+  const toastSequence = useRef(0)
   const [storageFailed, setStorageFailed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   // Bumped after a booking so the calendar reloads at once rather than on its next poll.
@@ -178,7 +178,9 @@ function App() {
   const staffLive = live && (demoRole === 'Doctor' || demoRole === 'Attendant')
   const doctorOpen = demoOpen && demoRole === 'Doctor'
   const intakeView = usePolledResource(live ? getIntakeToday : null, 'intake')
-  const queueView = usePolledResource(live ? listQueue : null, 'queue')
+  // Staff read the full queue. The patient view reads only the names-free summary.
+  const queueView = usePolledResource(staffLive ? listQueue : null, 'queue')
+  const summaryView = usePolledResource(live && demoRole === 'Patient' ? getQueueSummary : null, 'queue-summary')
   const todayView = usePolledResource(staffLive ? () => listAppointments(todayKey, todayKey) : null, `today:${todayKey}`)
   const bookingDaysView = usePolledResource(live ? getBookingDays : null, 'booking-days')
 
@@ -196,16 +198,23 @@ function App() {
   const searchResults = searchPatients(patients, search)
   const triageEntry = entries.find((entry) => entry.id === triageEntryId) ?? null
   const consultEntry = entries.find((entry) => entry.id === consultEntryId) ?? null
-  const queueSummary = queueView.data ? { serving: nowServing(entries)?.number ?? null, waiting: waitingOrder(entries).length } : null
+  const queueSummary = summaryView.data ? { serving: summaryView.data.serving, waiting: summaryView.data.waiting } : null
+  const samplePatient = patients.find((patient) => patient.id === PATIENT_DEMO_ID)
+  const patientIdentity = samplePatient ? { name: samplePatient.name, phone: samplePatient.phone, birthDate: samplePatient.birthDate } : null
+
+  // Each message clears only itself, so an earlier message's timer never hides a later error early.
+  function showToast(text: string, tone: 'info' | 'error', durationMs: number) {
+    const id = ++toastSequence.current
+    setToast({ text, tone })
+    window.setTimeout(() => { if (toastSequence.current === id) setToast(null) }, durationMs)
+  }
 
   function notify(text: string) {
-    setToast({ text, tone: 'info' })
-    window.setTimeout(() => setToast(null), 2800)
+    showToast(text, 'info', 2800)
   }
 
   function notifyError(text: string) {
-    setToast({ text, tone: 'error' })
-    window.setTimeout(() => setToast(null), 5200)
+    showToast(text, 'error', 5200)
   }
 
   function showLogin(replace = false) {
@@ -415,10 +424,11 @@ function App() {
     setConsultEntryId(null)
   }
 
+  // The server confirms the ticket first. A refused completion leaves this browser's charts untouched.
   async function completeQueueVisit(entry: QueueEntry, values: ConsultationValues) {
-    const patient = linkChart(entry)
     const encounterId = entry.encounterId ?? entry.id
     if (!(await changeTicket(entry.id, { status: 'completed', encounterId }))) return
+    const patient = linkChart(entry)
     const date = dateKey(new Date())
     const outcome = visitAllergyOutcome({ allergyStatus: patient.allergyStatus, allergy: patient.allergy }, entry.allergyDiscrepancy, values.allergyConfirmation)
     const review: AllergyReview | undefined = outcome.discrepancy && values.allergyReview
@@ -529,9 +539,9 @@ function App() {
       queueAvailable={intake === 'open'}
       intakeState={viewState(intakeView)}
       intakeError={intakeView.error}
-      onRetryIntake={() => { intakeView.reload(); queueView.reload() }}
+      onRetryIntake={() => { intakeView.reload(); summaryView.reload() }}
       queueSummary={queueSummary}
-      patientName={PATIENT_DEMO_NAME}
+      patient={patientIdentity}
       acceptingDates={bookingDaysView.data}
       daysState={viewState(bookingDaysView)}
       daysError={bookingDaysView.error}

@@ -59,6 +59,12 @@ Appointment JSON (matches the frontend `Appointment`, plus patient fields so the
 ### `GET /api/appointments?from=YYYY-MM-DD&to=YYYY-MM-DD`
 Appointments starting on any day in the inclusive range, ordered by time. `from` defaults to today and `to` to 31 days later; a range over 366 days or `to < from` is `400`. `200 { "appointments": [Appointment] }`.
 
+### `GET /api/availability?from=YYYY-MM-DD&to=YYYY-MM-DD` (patient-facing)
+Booked times for patients choosing a slot: `200 { "booked": [{ "date": "2026-12-20", "time": "09:00", "duration": 30 }] }`, ordered by time. Only active bookings (`scheduled`, `confirmed`, `checked_in`) are listed, so a cancelled time is free again. No id, name, patient number, reason or status is returned. The range rules are the same as `GET /api/appointments`.
+
+### `POST /api/appointments/mine` (patient-facing)
+A patient's own bookings from today on. Body `{ "name": "Sofia Reyes", "phone": "0917 555 0142", "birthDate": "1994-05-12" }`; all three are required. The patient is found by normalized name and date of birth, and the phone digits must also match the contact number on file. `200 { "appointments": [Appointment] }` (at most 100). A lookup that matches no patient returns an empty list rather than an error, so the answer never confirms whether someone is a patient. It is `POST` so the identity never appears in a URL or access log. This is a demo stand-in for authenticated patient accounts (SRS PAT-04), not identity verification.
+
 ### `POST /api/appointments`
 Send **either** `patientId` (an existing patient's UUID) **or** `name`, `phone`, `birthDate` (and optionally `sex`, default `Unknown`).
 
@@ -159,6 +165,9 @@ Ticket JSON (matches the frontend `QueueEntry`; optional fields are omitted when
 ### `GET /api/queue/today`
 `200 { "date": "2026-12-08", "entries": [Ticket] }` in arrival order. The call order (urgent, then priority, then regular) is still computed by the frontend (`waitingOrder`).
 
+### `GET /api/queue/today/summary` (patient-facing)
+`200 { "date": "2026-12-08", "serving": "P-001", "waiting": 3 }`. `serving` is the ticket in consultation, otherwise the called ticket, otherwise `null`; `waiting` counts waiting tickets that are ready for the doctor. No names or other ticket details.
+
 ### `POST /api/queue/today`
 Staff add a ticket by hand; allowed whatever the intake state, including no session.
 
@@ -183,10 +192,10 @@ The calls the current UI makes: call → `{ "status": "called" }`; mark seen →
 
 - **Doctor:** the calendar and online booking days (`/api/appointments`, `/api/booking-days`), the daily QR and intake controls (`/api/intake/today`), the queue and its transitions (`/api/queue/today`, `PATCH /api/queue/:id`). The QR encodes the `checkInUrl` returned here; without one, the page's own origin and `?queue=<token>` are used.
 - **Attendant:** today's appointments, the reception queue, manual queue entry and intake pause/resume.
-- **Patient:** the days open for online booking, the day's booked times and the patient's own bookings (`/api/appointments`, filtered in the browser by name), and `POST /api/appointments` with `source: "online"`.
+- **Patient:** the days open for online booking (`/api/booking-days`), the booked times (`GET /api/availability`), the patient's own bookings (`POST /api/appointments/mine`), today's line (`GET /api/queue/today/summary`), and `POST /api/appointments` with `source: "online"`. The patient view never calls `GET /api/appointments` or `GET /api/queue/today`, so other patients' names never reach it.
 - **Public check-in (`?queue=<token>`):** only `GET /api/intake/:token` and `POST /api/intake/:token/check-in`. The page reads the link's status while its form is open, and shows only the ticket number and lane it receives. It never reads the queue.
-- **Live updates:** the staff and patient views re-read these resources every 3 seconds while the page is visible, and at once after the user's own change. A failed read clears the data and shows a banner with a retry; the page never keeps an earlier response on screen as current.
-- **Privacy:** the appointment and queue responses carry patient names and numbers to any client, because the API has no authentication. The demo views filter and display only what each role needs, but the data itself is visible to anyone who can reach the API. Use synthetic data only.
+- **Live updates:** the staff and patient views re-read these resources every 3 seconds while the page is visible, and at once after the user's own change. A scheduled re-read is skipped while the previous one is still waiting for its answer, so a slow server still gets its answer shown. A failed read clears the data and shows a banner with a retry; the page never keeps an earlier response on screen as current.
+- **Privacy:** the patient-facing routes above return no other patient's details. The staff routes (`GET /api/appointments`, `GET /api/queue/today` and every write) still carry names, phone numbers and dates of birth to any client, because the API has no authentication. Anyone who can reach the API can call them. Use synthetic data only, and in LAN mode use a network you control.
 
 ## Environment variables
 
