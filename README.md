@@ -1,6 +1,6 @@
 # Internal Clinic Web App
 
-A clinic operations demo structured as a `pnpm` monorepo with a React frontend, a Node.js API proxy, a PostgreSQL schema, a standalone document-parser service, and a Docker Compose development environment. The API provides a document-parser proxy and a first, **unauthenticated** demo backend for bookings and today's QR check-in/queue (see [docs/API.md](docs/API.md)); charts, triage and visit data remain sample data stored in the current browser.
+A clinic operations demo structured as a `pnpm` monorepo with a React frontend, a Node.js API proxy, a PostgreSQL schema, a standalone document-parser service, and a Docker Compose development environment. The API provides a document-parser proxy and a first, **unauthenticated** demo backend for bookings, online booking days, today's QR check-in and today's queue (see [docs/API.md](docs/API.md)). Those are shared across devices through the API; charts, triage, consultations and prescriptions remain sample data stored in the current browser.
 
 ## Repository layout
 
@@ -69,14 +69,23 @@ The default host ports are `5173`, `3000`, and `5432`. If one is already in use,
 
 ## Demo on a phone over Wi-Fi
 
-To scan the check-in QR with a real phone, the stack must be reachable on your LAN. This is opt-in; by default everything is published on `127.0.0.1` only.
+Use this to show the full flow with a real phone: the patient scans the doctor's QR code, gets a queue number, and the number appears on the doctor's queue; a patient's online booking appears on the doctor's calendar. Everything runs on your computer's Compose stack. This is opt-in: by default everything is published on `127.0.0.1` only.
 
 1. Find your computer's LAN IP, for example `ipconfig getifaddr en0` on macOS or `hostname -I` on Linux (say `192.168.1.20`). The phone and computer must be on the same Wi-Fi.
-2. In `.env` set `FRONTEND_BIND_HOST=0.0.0.0` and `PUBLIC_APP_URL=http://192.168.1.20:5173` (use your IP and `FRONTEND_PORT`). Optionally set `CLINIC_TIMEZONE` (default `Asia/Manila`).
-3. Start from a fresh database: `docker compose down -v && docker compose up --build`.
-4. Open `http://192.168.1.20:5173` on the computer, and the QR (which encodes `PUBLIC_APP_URL/?queue=<token>`) on the phone. Allow incoming connections if your firewall asks.
+2. In `.env` (copy it from `.env.example` first) set:
+   - `FRONTEND_BIND_HOST=0.0.0.0`
+   - `PUBLIC_APP_URL=http://192.168.1.20:5173` (your IP and `FRONTEND_PORT`). The QR encodes this address; the API reports it as `checkInUrl`.
+   - Optionally `CLINIC_TIMEZONE` (default `Asia/Manila`), which decides what "today" means for the queue and the calendar.
+3. Start from a fresh database, because the schema is applied only to an empty volume: `docker compose down -v && docker compose up --build`. This deletes the demo bookings and queue. Wait until `docker compose logs frontend` reports that Vite is ready.
+4. On the computer, open `http://localhost:5173/login`, choose **Doctor** and use the sample credentials from [Demo login](#demo-login). Open **Daily queue** and choose **Generate today’s QR**.
+5. On the phone, scan the QR code (or open the link shown under it). Enter the synthetic details and choose **Get my queue number**. The ticket number appears on the doctor's queue within a few seconds, without a reload.
+6. For a booking: as the doctor, open **Appointments**, choose a date under *Online booking date*, and choose **Accept online bookings for this day**. On the phone (or a second browser), sign in as **Patient**, pick that date and a free time, and confirm. The booking appears on the doctor's calendar within a few seconds.
+7. Allow incoming connections if the firewall asks. If the phone cannot open the link, check that it is on the same Wi-Fi and that port `5173` is allowed, and that `PUBLIC_APP_URL` matches the computer's current address. After changing `.env`, run `docker compose up -d` so the API picks up the new value.
+8. When you have finished, set `FRONTEND_BIND_HOST` back to `127.0.0.1` and run `docker compose up -d`.
 
-**Synthetic data only, no authentication.** While `FRONTEND_BIND_HOST=0.0.0.0`, anyone on the same network can reach the demo app and the API behind it. Use a network you trust, enter no real patient data, and set `FRONTEND_BIND_HOST` back to `127.0.0.1` afterwards. Only the frontend is published on the LAN; PostgreSQL, Redis and the API stay on loopback (the phone reaches the API through the frontend's `/api` proxy).
+If the API restarts during the demo, the data is kept in the PostgreSQL volume and the screens recover on their own: while the server is unreachable each view shows a banner with **Try again**, and it refreshes when the server returns.
+
+**Synthetic data only, no authentication.** While `FRONTEND_BIND_HOST=0.0.0.0`, anyone on the same network can reach the demo app and the API behind it, and the API returns the names on bookings and queue tickets to any client. Use a network you trust, enter no real patient data, and set `FRONTEND_BIND_HOST` back to `127.0.0.1` afterwards. Only the frontend is published on the LAN; PostgreSQL, Redis and the API stay on loopback (the phone reaches the API through the frontend's `/api` proxy).
 
 ## Run without Docker
 
@@ -146,15 +155,17 @@ sh scripts/test-stack.sh
 sh scripts/test-image.sh
 ```
 
+The stack script also runs the cross-device browser journeys on the host, so it needs the frontend's Playwright Chromium (`pnpm --filter @clinic/frontend exec playwright install chromium`) as well as `pnpm install --frozen-lockfile`. See [docs/TESTING.md](docs/TESTING.md) for what each level covers.
+
 GitHub Actions validates the workflow/scripts, runs API, parser, unit/component, and browser tests, checks PostgreSQL constraints on a fresh database, and smoke-tests the production image. After all checks pass on a `main` push, it publishes that tested demo image to `ghcr.io/<owner>/<repository>/frontend` with the commit SHA and `main` tags. No live application deployment is configured.
 
 See [testing and delivery](docs/TESTING.md) for commands, reports, CI jobs, and the review–resolve–iterate process. Configure repository branch protection to require the CI checks before merging.
 
 ## Current demo limitations
 
-- The API serves bookings, the days open for online booking, today's intake session, public QR check-in and today's queue from PostgreSQL ([docs/API.md](docs/API.md)), but **it has no authentication or authorization** and the frontend does not call it yet. QR check-in issues a numbered ticket immediately, with no staff-acceptance step (a documented demo simplification of SRS INT-03/04). Charts, triage, consultations, prescriptions and documents are not server-backed. Synthetic data only.
+- Bookings, the days open for online booking, today's intake session, public QR check-in and today's queue are served from PostgreSQL ([docs/API.md](docs/API.md)) and used by the frontend, which refreshes them every few seconds while a view is open. The API **has no authentication or authorization**. QR check-in issues a numbered ticket immediately, with no staff-acceptance step (a documented demo simplification of SRS INT-03/04), and the public check-in page shows only the caller's own ticket, not the queue standing. Charts, triage, consultations, prescriptions and documents are not server-backed. Synthetic data only.
 - The document parser runs on the supplied InstaBox and may pause under its free-plan runtime limits. Its URL can wake an idle box, but this is a trial integration, not an always-on production deployment.
-- Until the frontend is wired to the API, patient, appointment, and queue demo data is stored in browser `localStorage`, and check-ins do not synchronize between browsers or devices.
+- **Reset demo** clears only this browser's synthetic charts. Bookings, booking days and today's queue are shared on the clinic server and are cleared with `docker compose down -v`.
 - Patients can book online in the demo Patient view on days the doctor has opened, but that view is signed in with a sample account. The sign-in is not authentication, and patients cannot yet cancel or reschedule online.
 - `apps/api/db/init.sql` runs when Docker creates a new, empty PostgreSQL data volume. Existing volumes are not reinitialized on subsequent starts.
 - Public sample credentials select browser-only role views; real authentication, server-enforced roles, server-backed triage/visit transitions, and audit history remain planned. The local connected encounter and its prescription output remain a demo draft, not a finalized clinical record.

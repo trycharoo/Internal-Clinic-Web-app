@@ -179,6 +179,15 @@ Staff add a ticket by hand; allowed whatever the intake state, including no sess
 
 The calls the current UI makes: call → `{ "status": "called" }`; mark seen → `{ "status": "completed" }`; start consultation → `{ "stage": "consulting" }`; continue later → `{ "stage": "ready", "status": "waiting" }`; finish visit → `{ "status": "completed", "encounterId": "…" }`. `200 { "entry": Ticket }`; `404` for an unknown or malformed id.
 
+## How the demo frontend uses this contract
+
+- **Doctor:** the calendar and online booking days (`/api/appointments`, `/api/booking-days`), the daily QR and intake controls (`/api/intake/today`), the queue and its transitions (`/api/queue/today`, `PATCH /api/queue/:id`). The QR encodes the `checkInUrl` returned here; without one, the page's own origin and `?queue=<token>` are used.
+- **Attendant:** today's appointments, the reception queue, manual queue entry and intake pause/resume.
+- **Patient:** the days open for online booking, the day's booked times and the patient's own bookings (`/api/appointments`, filtered in the browser by name), and `POST /api/appointments` with `source: "online"`.
+- **Public check-in (`?queue=<token>`):** only `GET /api/intake/:token` and `POST /api/intake/:token/check-in`. The page reads the link's status while its form is open, and shows only the ticket number and lane it receives. It never reads the queue.
+- **Live updates:** the staff and patient views re-read these resources every 3 seconds while the page is visible, and at once after the user's own change. A failed read clears the data and shows a banner with a retry; the page never keeps an earlier response on screen as current.
+- **Privacy:** the appointment and queue responses carry patient names and numbers to any client, because the API has no authentication. The demo views filter and display only what each role needs, but the data itself is visible to anyone who can reach the API. Use synthetic data only.
+
 ## Environment variables
 
 | Variable | Default | Meaning |
