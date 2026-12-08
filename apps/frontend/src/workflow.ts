@@ -3,6 +3,7 @@ import {
   type AllergyDiscrepancy, type AllergyStatus, type Appointment, type BookedInterval, type MedicalRecord,
   type Patient, type Prescription, type QueueEntry, type QueueLane, type QueueSession,
 } from './clinic'
+import { appendInk, hasNoteInk, noteInk, sameNoteInk, type Ink, type NoteInk } from './ink'
 
 // Pure clinical-workflow rules used by the browser demo. Components render these results; they hold no state of their own.
 
@@ -385,15 +386,20 @@ export type VisitValues = {
   strength: string
   instructions: string
   duration: string
+  // Notes, signs or symptoms the doctor wrote by hand and kept as handwriting (not converted to text).
+  handwriting?: NoteInk
 }
 
-// A visit can be saved only when some clinical content exists, including the live-saved interview note.
-export function hasEncounterContent(values: { signs: string; symptoms: string; diagnosis: string; liveNotes: string }): boolean {
-  return [values.signs, values.symptoms, values.diagnosis, values.liveNotes].some((value) => value.trim() !== '')
+// A visit can be saved only when some clinical content exists, including the live-saved interview note and any
+// handwriting kept as written.
+export function hasEncounterContent(values: { signs: string; symptoms: string; diagnosis: string; liveNotes: string; handwriting?: NoteInk }): boolean {
+  return [values.signs, values.symptoms, values.diagnosis, values.liveNotes].some((value) => value.trim() !== '') || hasNoteInk(values.handwriting)
 }
 
-// Builds the encounter note. The live interview draft is appended to the visit notes, so it is preserved in history.
-export function encounterRecord(values: VisitValues, options: { date: string; encounterId: string; liveNotes: string; triage?: QueueEntry['triage'] }): Omit<MedicalRecord, 'id'> {
+// Builds the encounter note. The live interview draft (text and handwriting) is joined with the visit notes, so it is
+// preserved in history.
+export function encounterRecord(values: VisitValues, options: { date: string; encounterId: string; liveNotes: string; liveNotesInk?: Ink; triage?: QueueEntry['triage'] }): Omit<MedicalRecord, 'id'> {
+  const handwriting = noteInk({ ...values.handwriting, notes: appendInk(options.liveNotesInk, values.handwriting?.notes) })
   return {
     date: options.date,
     signs: values.signs.trim(),
@@ -402,7 +408,35 @@ export function encounterRecord(values: VisitValues, options: { date: string; en
     notes: [options.liveNotes.trim(), values.notes.trim()].filter(Boolean).join('\n\n'),
     encounterId: options.encounterId,
     triage: options.triage,
+    ...(handwriting ? { handwriting } : {}),
   }
+}
+
+// The parts of a saved visit that can be edited from the medical history. Triage, allergy decisions and the visit date stay as recorded.
+export type RecordEditValues = { signs: string; symptoms: string; diagnosis: string; notes: string; handwriting?: NoteInk }
+
+export function recordEditValues(record: MedicalRecord): RecordEditValues {
+  return { signs: record.signs, symptoms: record.symptoms, diagnosis: record.diagnosis, notes: record.notes ?? '', ...(record.handwriting ? { handwriting: record.handwriting } : {}) }
+}
+
+// An edit cannot empty a visit: like a new visit, it must keep some clinical content.
+export function recordEditError(values: RecordEditValues): string | null {
+  return hasEncounterContent({ signs: values.signs, symptoms: values.symptoms, diagnosis: values.diagnosis, liveNotes: values.notes, handwriting: values.handwriting })
+    ? null
+    : 'Keep a note, signs, symptoms, or diagnosis in this visit.'
+}
+
+// The record after an edit, stamped with the edit time. Returns null when nothing changed, so the last-edited time stays accurate.
+export function editedRecord(record: MedicalRecord, values: RecordEditValues, editedAt: Date): MedicalRecord | null {
+  const next = { signs: values.signs.trim(), symptoms: values.symptoms.trim(), diagnosis: values.diagnosis.trim(), notes: values.notes.trim() }
+  const current = recordEditValues(record)
+  const handwriting = noteInk(values.handwriting)
+  if (next.signs === current.signs && next.symptoms === current.symptoms && next.diagnosis === current.diagnosis && next.notes === current.notes
+    && sameNoteInk(handwriting, record.handwriting)) return null
+  const edited: MedicalRecord = { ...record, ...next, updatedAt: editedAt.toISOString() }
+  if (handwriting) edited.handwriting = handwriting
+  else delete edited.handwriting
+  return edited
 }
 
 // A prescription is optional. Without a medication name no prescription is created.

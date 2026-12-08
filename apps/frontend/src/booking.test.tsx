@@ -4,7 +4,7 @@ import App from './App'
 import { dateKey } from './clinic'
 import { appointment, patient, storageKeys } from './test/fixtures'
 import { testClinic } from './test/testClinic'
-import { createUser, openChart, renderDemo, savedAppointments, secondPatient, seedAppointments, seedBaseStorage, signIntoDemo } from './test/helpers'
+import { createUser, openChart, pickPatient, renderDemo, savedAppointments, secondPatient, seedAppointments, seedBaseStorage, signIntoDemo } from './test/helpers'
 
 // Bookings, booking days and the calendar come from the clinic server (the contract fake in these tests).
 // Each test seeds the server directly and then drives the screen; assertions read what the server now holds.
@@ -20,9 +20,10 @@ describe('staff appointment booking and calendar navigation', () => {
     renderDemo()
     await openChart(user, 'Bea Cruz')
     await user.click(screen.getByRole('button', { name: 'Schedule' }))
-    expect(screen.getByRole('combobox', { name: /^Patient/ })).toHaveValue('patient-b')
-
     const dialog = screen.getByRole('dialog', { name: 'Book an appointment' })
+    expect(within(dialog).getByRole('button', { name: 'Change patient (Bea Cruz)' })).toBeVisible()
+    expect(within(dialog).queryByRole('combobox', { name: /^Patient/ })).not.toBeInTheDocument()
+
     fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '' } })
     fireEvent.submit(dialog.querySelector('form')!)
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose a valid appointment date.')
@@ -41,6 +42,10 @@ describe('staff appointment booking and calendar navigation', () => {
     const view = renderDemo()
     await user.click(screen.getByRole('button', { name: 'Schedule appointment' }))
     await user.click(screen.getByRole('button', { name: 'Confirm appointment' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Select a patient before booking.')
+    expect(savedAppointments()).toHaveLength(1)
+    await pickPatient(user, within(screen.getByRole('dialog', { name: 'Book an appointment' })), 'alice', 'Alice Santos')
+    await user.click(screen.getByRole('button', { name: 'Confirm appointment' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('That time overlaps an existing appointment')
     expect(savedAppointments()).toHaveLength(1)
     await user.selectOptions(screen.getByRole('combobox', { name: /Start time/ }), '12:00')
@@ -52,7 +57,7 @@ describe('staff appointment booking and calendar navigation', () => {
     await signIntoDemo(user, 'Attendant')
     await user.click(screen.getByRole('button', { name: 'Book appointment' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Book an appointment' }))
-    await user.selectOptions(dialog.getByRole('combobox', { name: /^Patient/ }), 'patient-b')
+    await pickPatient(user, dialog, 'Bea', 'Bea Cruz')
     await user.type(dialog.getByRole('textbox', { name: 'Visit type' }), 'Synthetic reception booking')
     await user.click(dialog.getByRole('button', { name: 'Confirm appointment' }))
     expect(await dialog.findByRole('alert')).toHaveTextContent('That time overlaps an existing appointment')
@@ -117,6 +122,106 @@ describe('staff appointment booking and calendar navigation', () => {
     // The clock tick is faked, so wait with Vitest's real-timer polling rather than Testing Library's interval.
     await vi.waitFor(() => expect(screen.queryByText('Monday follow-up')).not.toBeInTheDocument())
     await vi.waitFor(() => expect(screen.getByText('Tuesday consultation')).toBeInTheDocument())
+  })
+})
+
+describe('SRS APT-01: debounced patient search when booking', () => {
+  async function openBooking(user: ReturnType<typeof createUser>) {
+    renderDemo()
+    await user.click(screen.getByRole('button', { name: 'Schedule appointment' }))
+    return within(screen.getByRole('dialog', { name: 'Book an appointment' }))
+  }
+  const matches = (dialog: ReturnType<typeof within>) => within(dialog.getByRole('listbox', { name: 'Matching patients' })).getAllByRole('option')
+
+  it('starts with no patient chosen and only searches once typing pauses', async () => {
+    const user = createUser()
+    const dialog = await openBooking(user)
+    const search = dialog.getByRole('combobox', { name: /^Patient/ })
+    expect(search).toHaveValue('')
+    expect(dialog.queryByRole('listbox', { name: 'Matching patients' })).not.toBeInTheDocument()
+
+    await user.type(search, 'Bea')
+    // Matches wait for the debounce; the box says it is still searching.
+    expect(dialog.queryByRole('listbox', { name: 'Matching patients' })).not.toBeInTheDocument()
+    expect(dialog.getByRole('status')).toHaveTextContent('Searching…')
+    const options = await within(await dialog.findByRole('listbox', { name: 'Matching patients' })).findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([expect.stringContaining('Bea Cruz')])
+    expect(search).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('finds patients by patient ID and phone, and explains short or unmatched searches', async () => {
+    const user = createUser()
+    const dialog = await openBooking(user)
+    const search = dialog.getByRole('combobox', { name: /^Patient/ })
+
+    await user.type(search, 'B')
+    expect(await dialog.findByText('Keep typing: at least 2 characters.')).toBeVisible()
+    expect(dialog.queryByRole('listbox', { name: 'Matching patients' })).not.toBeInTheDocument()
+
+    await user.clear(search)
+    await user.type(search, 'PT-1000')
+    await waitFor(() => expect(matches(dialog).map((option) => option.textContent)).toEqual([expect.stringContaining('Alice Santos'), expect.stringContaining('Bea Cruz')]))
+
+    await user.clear(search)
+    await user.type(search, '0917987')
+    await waitFor(() => expect(matches(dialog)).toHaveLength(1))
+    expect(matches(dialog)[0]).toHaveTextContent('Bea Cruz')
+
+    await user.clear(search)
+    await user.type(search, 'Nobody here')
+    expect(await dialog.findByText('No patients match “Nobody here”.')).toBeVisible()
+    expect(dialog.queryByRole('listbox', { name: 'Matching patients' })).not.toBeInTheDocument()
+  })
+
+  it('picks a match with the keyboard without submitting the form, and books that patient', async () => {
+    const user = createUser()
+    const dialog = await openBooking(user)
+    const search = dialog.getByRole('combobox', { name: /^Patient/ })
+    await user.type(search, 'PT-1000')
+    await waitFor(() => expect(matches(dialog)).toHaveLength(2))
+    expect(matches(dialog)[0]).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowDown}')
+    expect(matches(dialog)[1]).toHaveAttribute('aria-selected', 'true')
+    expect(search).toHaveAttribute('aria-activedescendant', matches(dialog)[1].id)
+    await user.keyboard('{ArrowDown}')
+    expect(matches(dialog)[0]).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowUp}{Enter}')
+
+    expect(dialog.getByRole('button', { name: 'Change patient (Bea Cruz)' })).toBeVisible()
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+    expect(savedAppointments()).toHaveLength(0)
+
+    await user.click(dialog.getByRole('button', { name: 'Confirm appointment' }))
+    await waitFor(() => expect(savedAppointments()).toHaveLength(1))
+    expect(savedAppointments()[0]).toMatchObject({ patientName: 'Bea Cruz', source: 'staff' })
+  })
+
+  it('closes the match list on Escape before closing the dialog, and Change reopens an empty search', async () => {
+    const user = createUser()
+    const dialog = await openBooking(user)
+    const search = dialog.getByRole('combobox', { name: /^Patient/ })
+    await user.type(search, 'Alice')
+    await within(await dialog.findByRole('listbox', { name: 'Matching patients' })).findByRole('option', { name: /Alice Santos/ })
+
+    await user.keyboard('{Escape}')
+    expect(dialog.queryByRole('listbox', { name: 'Matching patients' })).not.toBeInTheDocument()
+    expect(search).toHaveValue('Alice')
+    await user.keyboard('{Escape}')
+    expect(search).toHaveValue('')
+    expect(screen.getByRole('dialog', { name: 'Book an appointment' })).toBeInTheDocument()
+
+    await pickPatient(user, dialog, 'Alice', 'Alice Santos')
+    await user.click(dialog.getByRole('button', { name: 'Change patient (Alice Santos)' }))
+    const reopened = dialog.getByRole('combobox', { name: /^Patient/ })
+    expect(reopened).toHaveValue('')
+    expect(reopened).toHaveFocus()
+    await user.click(dialog.getByRole('button', { name: 'Confirm appointment' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Select a patient before booking.')
+    expect(savedAppointments()).toHaveLength(0)
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Book an appointment' })).not.toBeInTheDocument()
   })
 })
 

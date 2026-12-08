@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { dateKey, type Appointment, type QueueEntry } from './clinic'
+import { dateKey, type Appointment, type MedicalRecord, type QueueEntry } from './clinic'
 import {
   entryLane, laneForAge, laneLabel, manualQueueError, manualQueueLane, nextTicketNumber, nowServing, peopleAhead, PEDIATRIC_MAX_AGE, priorityReason, queueDisplayOrder, SENIOR_MIN_AGE, ticketStanding, waitingOrder,
   allergyAfterReview, allergyConfirmationError, allergyNames, allergyReviewError, canRecordTriage, isAwaitingDoctor, mergeAllergies, reconcileAllergy, visitAllergyOutcome,
   closingTimeOptions, intakeStatus, minutesOfDay, REASON_MAX_LENGTH, reportedText, reportedTextError, SYMPTOMS_MAX_LENGTH,
   addDays, dayAvailability, formatTime, ONLINE_BOOKING_DAYS, onlineBookingError, toggleOnlineDate,
   allergyDescription, appointmentStartTimes, bookingError, checkInError, confirmedAllergyError, documentSizeError,
-  encounterPrescription, encounterRecord, filterPatients, findActiveTicket, findMatchingChart, hasEncounterContent,
+  editedRecord, encounterPrescription, encounterRecord, filterPatients, findActiveTicket, findMatchingChart, hasEncounterContent,
   MAX_DOCUMENT_BYTES, parsedDocument, parserErrorMessage, patientNumberFor, phoneDigits, queueRowAction, queueSnapshot,
-  queueStatusLabel, registrationError, reviewedTextError, searchPatients, ticketNumber, visibleDays,
+  queueStatusLabel, recordEditError, recordEditValues, registrationError, reviewedTextError, searchPatients, ticketNumber, visibleDays,
   type ManualQueueForm, type RegistrationForm, type VisitValues,
 } from './workflow'
 import { appointment, patient } from './test/fixtures'
@@ -233,6 +233,26 @@ describe('visit documentation and prescriptions', () => {
     expect(hasEncounterContent({ signs: '   ', symptoms: '\n', diagnosis: '\t', liveNotes: '  ' })).toBe(false)
   })
 
+  it('counts handwriting kept as written as visit content, but not an empty handwriting page', () => {
+    const empty = { signs: '', symptoms: '', diagnosis: '', liveNotes: '' }
+    expect(hasEncounterContent({ ...empty, handwriting: { signs: [{ w: 3, p: [1, 1, 9, 9] }] } })).toBe(true)
+    expect(hasEncounterContent({ ...empty, handwriting: { notes: [], signs: [] } })).toBe(false)
+  })
+
+  it('joins the handwritten interview draft with handwritten visit notes and keeps handwritten signs', () => {
+    const draft = [{ w: 3, p: [10, 10, 200, 20] }]
+    const written = [{ w: 2, p: [10, 10, 50, 10] }]
+    const signs = [{ w: 3, p: [5, 5, 6, 40] }]
+    const record = encounterRecord({ ...visit, handwriting: { notes: written, signs, symptoms: [] } }, { date: '2026-11-09', encounterId: 'enc-1', liveNotes: '', liveNotesInk: draft })
+    expect(record.handwriting?.signs).toEqual(signs)
+    expect(record.handwriting?.symptoms).toBeUndefined()
+    expect(record.handwriting?.notes).toHaveLength(2)
+    expect(record.handwriting?.notes?.[0]).toEqual(draft[0])
+    expect(record.handwriting?.notes?.[1].p[1]).toBeGreaterThan(20)
+    expect(encounterRecord(visit, { date: '2026-11-09', encounterId: 'enc-1', liveNotes: '', liveNotesInk: [] })).not.toHaveProperty('handwriting')
+    expect(encounterRecord(visit, { date: '2026-11-09', encounterId: 'enc-1', liveNotes: '', liveNotesInk: draft }).handwriting).toEqual({ notes: draft })
+  })
+
   it('keeps the live interview draft and visit notes together in one encounter record', () => {
     const record = encounterRecord(
       { ...visit, signs: '  Afebrile  ', diagnosis: ' Tension headache ', notes: ' Rest advised ' },
@@ -264,6 +284,53 @@ describe('visit documentation and prescriptions', () => {
   it('requires reviewed extracted text to contain something other than whitespace', () => {
     expect(reviewedTextError('   ')).toBe('Review the extracted text before saving. The text cannot be empty.')
     expect(reviewedTextError('Reviewed result')).toBeNull()
+  })
+})
+
+describe('editing a saved visit in the medical history', () => {
+  const saved: MedicalRecord = {
+    id: 'r-1', date: '2026-11-02', signs: 'Temp 37.1', symptoms: 'Cough', diagnosis: 'URTI', notes: 'Started Monday',
+    encounterId: 'enc-1', triage: { complaint: 'Cough', notes: '', bloodPressure: '120/80', weight: '', temperature: '37.1' },
+  }
+  const editedAt = new Date('2026-11-09T02:30:00.000Z')
+
+  it('starts the editor from the saved text, treating a missing note as empty', () => {
+    expect(recordEditValues(saved)).toEqual({ signs: 'Temp 37.1', symptoms: 'Cough', diagnosis: 'URTI', notes: 'Started Monday' })
+    expect(recordEditValues({ ...saved, notes: undefined }).notes).toBe('')
+  })
+
+  it('saves trimmed changes with the edit time and keeps the visit date, encounter and triage as recorded', () => {
+    const next = editedRecord(saved, { signs: ' Temp 37.4 ', symptoms: 'Cough', diagnosis: '  Acute bronchitis ', notes: 'Started Monday' }, editedAt)
+    expect(next).toEqual({ ...saved, signs: 'Temp 37.4', diagnosis: 'Acute bronchitis', updatedAt: '2026-11-09T02:30:00.000Z' })
+  })
+
+  it('replaces an earlier edit time with the latest one', () => {
+    const next = editedRecord({ ...saved, updatedAt: '2026-11-03T00:00:00.000Z' }, { ...recordEditValues(saved), notes: 'Corrected' }, editedAt)
+    expect(next?.updatedAt).toBe('2026-11-09T02:30:00.000Z')
+  })
+
+  it('reports no change when only surrounding spaces differ, so the edit time is not bumped', () => {
+    expect(editedRecord(saved, { signs: ' Temp 37.1', symptoms: 'Cough ', diagnosis: 'URTI', notes: 'Started Monday' }, editedAt)).toBeNull()
+    expect(editedRecord({ ...saved, notes: undefined }, { ...recordEditValues(saved), notes: '   ' }, editedAt)).toBeNull()
+  })
+
+  it('edits, adds and removes handwriting in a saved visit, stamping only real changes', () => {
+    const ink = [{ w: 3, p: [10, 10, 60, 12] }]
+    expect(recordEditValues({ ...saved, handwriting: { notes: ink } }).handwriting).toEqual({ notes: ink })
+    const added = editedRecord(saved, { ...recordEditValues(saved), handwriting: { signs: ink, notes: [] } }, editedAt)
+    expect(added).toEqual({ ...saved, handwriting: { signs: ink }, updatedAt: '2026-11-09T02:30:00.000Z' })
+    const withInk = { ...saved, handwriting: { signs: ink } }
+    expect(editedRecord(withInk, { ...recordEditValues(withInk), handwriting: { signs: [{ ...ink[0] }] } }, editedAt)).toBeNull()
+    const removed = editedRecord(withInk, { ...recordEditValues(withInk), handwriting: { signs: [] } }, editedAt)
+    expect(removed).not.toHaveProperty('handwriting')
+    expect(removed?.updatedAt).toBe('2026-11-09T02:30:00.000Z')
+    expect(recordEditError({ signs: '', symptoms: '', diagnosis: '', notes: '', handwriting: { notes: ink } })).toBeNull()
+    expect(recordEditError({ signs: '', symptoms: '', diagnosis: '', notes: '', handwriting: { notes: [] } })).toBe('Keep a note, signs, symptoms, or diagnosis in this visit.')
+  })
+
+  it('allows clearing some fields but rejects emptying the whole visit', () => {
+    expect(recordEditError({ signs: '', symptoms: '', diagnosis: '', notes: 'Only a note' })).toBeNull()
+    expect(recordEditError({ signs: '  ', symptoms: '\n', diagnosis: ' ', notes: '' })).toBe('Keep a note, signs, symptoms, or diagnosis in this visit.')
   })
 })
 

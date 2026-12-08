@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Activity, ArrowLeft, Clock3, QrCode, ShieldCheck } from 'lucide-react'
-import { ApiError, checkIn, checkInStatusNotice, getCheckInStatus, userMessage, type CheckInReceipt, type IntakeStatusValue } from './api'
+import { ApiError, checkIn, checkInStatusNotice, getCheckInStatus, getQueueSummary, userMessage, type CheckInReceipt, type IntakeStatusValue } from './api'
 import { usePolledResource } from './serverState'
 import { Field, ServerErrorBanner, ServerLoading } from './ServerStatus'
 import { checkInError, laneLabel, REASON_MAX_LENGTH, reportedTextError, SYMPTOMS_MAX_LENGTH, type CheckInDetails } from './workflow'
 
-// The patient's own phone opens this page from the QR code. The only things it reads from the server are the status of
-// this link and the ticket it creates. It never loads the queue, so no other patient's details can appear here.
+// The patient's own phone opens this page from the QR code. It reads the status of this link, the ticket it creates and,
+// once checked in, the names-free queue summary (the number being served). It never loads the queue itself, so no other
+// patient's details can appear here.
 type Gate =
   | { kind: 'loading' }
   | { kind: 'error'; error: ApiError }
@@ -20,7 +21,7 @@ function timeOf(value: string) {
   return new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(new Date(value))
 }
 
-export function PublicCheckIn({ token, onBack }: { token: string; onBack: () => void }) {
+export function PublicCheckIn({ token, onBack, onCheckedIn }: { token: string; onBack: () => void; onCheckedIn?: (receipt: CheckInReceipt) => void }) {
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -34,6 +35,10 @@ export function PublicCheckIn({ token, onBack }: { token: string; onBack: () => 
   const [receipt, setReceipt] = useState<CheckInReceipt | null>(null)
   const [formError, setFormError] = useState('')
   const [sending, setSending] = useState(false)
+  // After check-in, keep reading the number being served so the patient can follow the line on this screen.
+  const summary = usePolledResource(receipt ? getQueueSummary : null, 'check-in-queue-summary')
+  const serving = summary.data ? summary.data.serving : undefined
+  const yourTurn = receipt !== null && serving === receipt.number
 
   // Reads whether check-in is allowed right now, and keeps reading while the form is open, so a form that was open when
   // intake paused or the closing time passed is replaced by the notice. Transient read failures keep the form; a submission
@@ -74,6 +79,7 @@ export function PublicCheckIn({ token, onBack }: { token: string; onBack: () => 
         symptoms: symptoms.trim() || undefined,
       })
       setReceipt(result)
+      onCheckedIn?.(result)
     } catch (error) {
       if (error instanceof ApiError && error.code === 'invalid_token') setGate({ kind: 'invalid' })
       else if (error instanceof ApiError && error.code === 'intake_paused') setGate({ kind: 'closed', status: 'paused' })
@@ -90,13 +96,25 @@ export function PublicCheckIn({ token, onBack }: { token: string; onBack: () => 
     <section className="surface queue-checkin-card">
       <div className="queue-checkin-icon"><QrCode size={20} /></div>
       <div className="section-kicker">PATIENT SELF CHECK-IN</div>
-      <h1>{receipt ? 'You’re in the queue' : 'Join today’s queue'}</h1>
-      {receipt ? <div className="queue-ticket" role="status" data-testid="check-in-receipt">
-        <span>Your queue number</span>
+      <h1>{receipt ? (yourTurn ? 'It’s your turn' : 'You’re in the queue') : 'Join today’s queue'}</h1>
+      {receipt ? <><div className={`queue-ticket${yourTurn ? ' is-your-turn' : ''}`} role="status" data-testid="check-in-receipt">
+        <span className="queue-ticket-label">Your queue number</span>
         <strong className="queue-ticket-number">{receipt.number}</strong>
         <span className="queue-ticket-lane">{laneLabel(receipt.lane)}</span>
-        <small>Checked in at {timeOf(receipt.joinedAt)}. Keep this screen open and listen for your number.</small>
-      </div> : gate.kind === 'loading' ? <ServerLoading what="check-in" />
+        <div className="queue-ticket-serving" data-testid="current-queue-number" aria-live="polite">
+          <span>Current queue number</span>
+          {serving === undefined
+            ? <strong>{summary.error ? 'Unavailable' : '…'}</strong>
+            : <strong>{serving ?? 'No one yet'}</strong>}
+          {yourTurn ? <small className="queue-ticket-your-turn">It’s your turn. Please proceed to the doctor.</small>
+            : summary.error ? <small>The clinic server can’t be reached right now. Your number is kept.</small> : null}
+        </div>
+        <small className="queue-ticket-note">Checked in at {timeOf(receipt.joinedAt)}. Keep this screen open and listen for your number.</small>
+      </div>
+      <ul className="queue-ticket-tips">
+        <li>The current number updates on its own every few seconds.</li>
+        <li>Urgent cases, seniors (60 and over) and children (under 18) are seen first, so numbers are not always called in order.</li>
+      </ul></> : gate.kind === 'loading' ? <ServerLoading what="check-in" />
         : gate.kind === 'error' ? <ServerErrorBanner error={gate.error} what="Check-in" onRetry={() => { setGate({ kind: 'loading' }); setAttempt((value) => value + 1) }} />
           : gate.kind === 'invalid' ? <div className="queue-unavailable" role="alert">
             <span><Clock3 size={18} /></span><strong>This check-in link isn’t valid</strong><p>It may have been replaced or it is for another day. Ask the receptionist for today’s QR code.</p>

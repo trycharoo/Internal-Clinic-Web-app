@@ -113,12 +113,39 @@ test('walk-in validation, unknown allergy, visit draft isolation, prescription p
   })
 })
 
+test('SRS 7: a saved visit is edited from the medical history and shows when it was last edited after reload', async ({ page }) => {
+  await page.getByRole('button', { name: 'Explore demo workspace' }).click()
+  await openChart(page, 'Sofia Reyes')
+  await page.locator('.chart-tabs').getByRole('button', { name: /^Medical history/ }).click()
+  await expect(page.getByText(/Last edited/)).toHaveCount(0)
+
+  await page.getByRole('button', { name: /^Edit visit of .*Allergic rhinitis/ }).click()
+  const editor = page.getByRole('form', { name: 'Edit visit note' })
+  await expect(editor.getByText('Not edited since it was saved')).toBeVisible()
+  await editor.getByLabel('Assessment / diagnosis').fill('Allergic rhinitis, seasonal')
+  await editor.getByLabel('Interview notes').fill('Corrected after reviewing the referral letter.')
+  await editor.getByRole('button', { name: 'Save changes' }).click()
+  await expect(editor).toHaveCount(0)
+
+  const history = page.locator('.history-card')
+  await expect(history).toContainText('Allergic rhinitis, seasonal')
+  await expect(history).toContainText('Corrected after reviewing the referral letter.')
+  await expect(history.getByText(/Last edited/)).toHaveText(/Last edited Nov 9, 2026, 9:00\sAM/)
+
+  await page.reload()
+  await signInAs(page, 'Doctor')
+  await openChart(page, 'Sofia Reyes')
+  await page.locator('.chart-tabs').getByRole('button', { name: /^Medical history/ }).click()
+  await expect(history).toContainText('Allergic rhinitis, seasonal')
+  await expect(history.getByText(/Last edited/)).toHaveText(/Last edited Nov 9, 2026, 9:00\sAM/)
+})
+
 test('SRS 3: chart scheduling preselects the patient, rejects overlap, accepts adjacent slot, and survives reload', async ({ page }) => {
   await page.getByRole('button', { name: 'Explore demo workspace' }).click()
   await openChart(page, 'Paolo Mendoza')
   await page.getByRole('button', { name: 'Schedule', exact: true }).click()
   const booking = page.getByRole('dialog', { name: 'Book an appointment' })
-  await expect(booking.locator('#appointment-patient option:checked')).toContainText('Paolo Mendoza')
+  await expect(booking.getByRole('button', { name: 'Change patient (Paolo Mendoza)' })).toBeVisible()
 
   await booking.getByLabel(/^Start time/).selectOption('09:30')
   await booking.getByRole('button', { name: 'Confirm appointment' }).click()

@@ -14,6 +14,7 @@ import {
   HeartPulse,
   MessageSquareText,
   MoreHorizontal,
+  Pencil,
   Pill,
   Plus,
   Printer,
@@ -45,12 +46,19 @@ import {
   parserErrorMessage,
   registrationError,
   reviewedTextError,
+  type RecordEditValues,
   type VisitValues,
+  editedRecord,
+  recordEditError,
+  recordEditValues,
   allergyConfirmationError,
   allergyReviewError,
   visitAllergyOutcome,
 } from './workflow'
 import { Field } from './ServerStatus'
+import { NotebookField, NotebookTextarea } from './NotebookTextarea'
+import { InkPreview } from './InkPad'
+import { hasInk, noteInk, type Ink, type InkField, type NoteInk } from './ink'
 
 // Chart, triage, consultation and directory views. They work on the browser-local charts and need no server data.
 // The entries they receive are merged queue entries (server ticket plus this browser's overlay).
@@ -118,6 +126,8 @@ export function ConsultationModal({ entry, patient, onClose, onComplete }: { ent
   const [values, setValues] = useState({ signs: '', symptoms: entry.reportedSymptoms ?? '', diagnosis: '', notes: '', medication: '', strength: '', instructions: '', duration: '' })
   const [confirmed, setConfirmed] = useState(false)
   const update = (key: keyof typeof values, value: string) => setValues((current) => ({ ...current, [key]: value }))
+  const [ink, setInk] = useState<NoteInk>({})
+  const updateInk = (field: InkField) => (next: Ink) => setInk((current) => ({ ...current, [field]: next }))
   const [review, setReview] = useState<{ decision: '' | 'kept' | 'removed'; reason: string }>({ decision: '', reason: '' })
   // Without triage nobody has confirmed allergies yet, so the doctor does it here with the patient.
   const confirmsAllergies = !entry.triage
@@ -130,7 +140,7 @@ export function ConsultationModal({ entry, patient, onClose, onComplete }: { ent
     : null
   const reviewError = discrepancy ? allergyReviewError(review.decision, review.reason) : null
   const blocked = Boolean(allergyError || reviewError)
-  return <div className="modal-backdrop"><form className="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="consult-title" onSubmit={(event) => { event.preventDefault(); if (blocked) return; onComplete({ ...values, ...(confirmation ? { allergyConfirmation: confirmation } : {}), ...(discrepancy ? { allergyReview: { decision: review.decision === 'removed' ? 'removed' : 'kept', reason: review.reason.trim() } } : {}) }) }}>
+  return <div className="modal-backdrop"><form className="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="consult-title" onSubmit={(event) => { event.preventDefault(); if (blocked) return; onComplete({ ...values, ...(noteInk(ink) ? { handwriting: noteInk(ink) } : {}), ...(confirmation ? { allergyConfirmation: confirmation } : {}), ...(discrepancy ? { allergyReview: { decision: review.decision === 'removed' ? 'removed' : 'kept', reason: review.reason.trim() } } : {}) }) }}>
     <div className="modal-header"><div><div className="section-kicker">QUEUE {entry.number} · DOCTOR</div><h2 id="consult-title">Complete visit</h2></div><button type="button" className="icon-button" aria-label="Close" onClick={onClose}><X size={18} /></button></div>
     <div className="linked-patient-banner"><strong>{patient?.name ?? entry.name}</strong><span>{patient?.patientNumber ?? 'Chart not linked'} · DOB {patient?.birthDate ?? 'not recorded'}</span><small>Allergies: {patient?.allergy ?? 'not recorded'}</small></div>
     {entry.triage && <div className="linked-triage"><strong>Attendant triage</strong><span>{entry.triage.complaint}</span><small>{entry.triage.notes} {entry.triage.bloodPressure && `· BP ${entry.triage.bloodPressure}`} {entry.triage.temperature && `· ${entry.triage.temperature}°C`} {entry.triage.weight && `· ${entry.triage.weight} kg`}</small></div>}
@@ -150,9 +160,9 @@ export function ConsultationModal({ entry, patient, onClose, onComplete }: { ent
       {review.decision === 'removed' && <Field label="Reason for removing the documented allergy" required><textarea required value={review.reason} onChange={(event) => setReview({ decision: 'removed', reason: event.target.value })} /></Field>}
     </fieldset>}
     {entry.reportedSymptoms && <small className="modal-note">Pre-filled from what the patient wrote at check-in. Edit or replace it after you have asked them.</small>}
-    <div className="form-row"><Field label="Symptoms"><textarea value={values.symptoms} onChange={(event) => update('symptoms', event.target.value)} /></Field><Field label="Signs"><textarea value={values.signs} onChange={(event) => update('signs', event.target.value)} /></Field></div>
+    <div className="form-row"><NotebookField label="Symptoms" value={values.symptoms} onChange={(value) => update('symptoms', value)} ink={ink.symptoms} onInkChange={updateInk('symptoms')} /><NotebookField label="Signs" value={values.signs} onChange={(value) => update('signs', value)} ink={ink.signs} onInkChange={updateInk('signs')} /></div>
     <Field label="Assessment / diagnosis" required><input required value={values.diagnosis} onChange={(event) => update('diagnosis', event.target.value)} /></Field>
-    <Field label="Consultation notes" required><textarea required value={values.notes} onChange={(event) => update('notes', event.target.value)} /></Field>
+    <NotebookField label="Consultation notes" required value={values.notes} onChange={(value) => update('notes', value)} ink={ink.notes} onInkChange={updateInk('notes')} />
     <details className="demo-prescription-fields"><summary>Add prescription to this encounter (optional draft)</summary><div className="form-row"><Field label="Medication"><input value={values.medication} onChange={(event) => update('medication', event.target.value)} /></Field><Field label="Strength"><input value={values.strength} onChange={(event) => update('strength', event.target.value)} /></Field></div><Field label="Directions"><textarea value={values.instructions} onChange={(event) => update('instructions', event.target.value)} /></Field><Field label="Duration"><input value={values.duration} onChange={(event) => update('duration', event.target.value)} /></Field><small>Saved as a demo draft linked to this encounter; not a finalized prescription.</small></details>
     <div className="modal-footer"><button type="button" className="button button-secondary" onClick={onClose}>Continue later</button><button className="button button-primary" type="submit" disabled={blocked}><Check size={16} />Save visit to patient history</button></div>
   </form></div>
@@ -264,36 +274,51 @@ export function PatientsPage({ patients, onOpenPatient, onNewPatient }: { patien
   </div>
 }
 
-export function PatientChart({ patient, tab, onTabChange, onBack, onUpdate, onAddRecord, onAddPrescription, onAddDocument, onSchedule, onToast }: {
+export function PatientChart({ patient, tab, onTabChange, onBack, onUpdate, onAddRecord, onEditRecord, onAddPrescription, onAddDocument, onSchedule, onToast }: {
   patient: Patient; tab: ChartTab; onTabChange: (tab: ChartTab) => void; onBack: () => void; onUpdate: (update: Partial<Patient>) => void;
-  onAddRecord: (record: Omit<MedicalRecord, 'id' | 'date'>) => void; onAddPrescription: (prescription: Omit<Prescription, 'id' | 'date'>) => void;
+  onAddRecord: (record: Omit<MedicalRecord, 'id' | 'date'>) => void; onEditRecord: (record: MedicalRecord) => void; onAddPrescription: (prescription: Omit<Prescription, 'id' | 'date'>) => void;
   onAddDocument: (document: Omit<PatientDocument, 'id' | 'extractedAt'>) => void; onSchedule: () => void; onToast: (message: string) => void
 }) {
   const [saving, setSaving] = useState(false)
   const [signs, setSigns] = useState('')
   const [symptoms, setSymptoms] = useState('')
   const [diagnosis, setDiagnosis] = useState('')
+  const [signsInk, setSignsInk] = useState<Ink>([])
+  const [symptomsInk, setSymptomsInk] = useState<Ink>([])
   const [rxForm, setRxForm] = useState({ medication: '', strength: '', instructions: '', duration: '', notes: '' })
   const [savedRx, setSavedRx] = useState<Prescription | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [reviewDocument, setReviewDocument] = useState<Omit<PatientDocument, 'id' | 'extractedAt'> | null>(null)
+  const [editingRecordId, setEditingRecordId] = useState<string | null>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     setSaving(true)
     const timer = window.setTimeout(() => setSaving(false), 550)
     return () => window.clearTimeout(timer)
-  }, [patient.notes])
+  }, [patient.notes, patient.notesInk])
 
   function saveRecord(event: FormEvent) {
     event.preventDefault()
-    if (!hasEncounterContent({ signs, symptoms, diagnosis, liveNotes: patient.notes })) {
+    const handwriting = noteInk({ notes: patient.notesInk, signs: signsInk, symptoms: symptomsInk })
+    if (!hasEncounterContent({ signs, symptoms, diagnosis, liveNotes: patient.notes, handwriting })) {
       onToast('Add a note, signs, symptoms, or diagnosis before saving.')
       return
     }
-    onAddRecord({ signs: signs.trim(), symptoms: symptoms.trim(), diagnosis: diagnosis.trim(), notes: patient.notes.trim() })
-    setSigns(''); setSymptoms(''); setDiagnosis('')
+    onAddRecord({ signs: signs.trim(), symptoms: symptoms.trim(), diagnosis: diagnosis.trim(), notes: patient.notes.trim(), ...(handwriting ? { handwriting } : {}) })
+    setSigns(''); setSymptoms(''); setDiagnosis(''); setSignsInk([]); setSymptomsInk([])
     onTabChange('history')
+  }
+
+  // Returns an error to show in the editor, or null once the edit is saved (or there was nothing to save).
+  function saveRecordEdit(record: MedicalRecord, values: RecordEditValues): string | null {
+    const error = recordEditError(values)
+    if (error) return error
+    const next = editedRecord(record, values, new Date())
+    if (next) onEditRecord(next)
+    else onToast('No changes to save.')
+    setEditingRecordId(null)
+    return null
   }
 
   function savePrescription(event: FormEvent) {
@@ -367,6 +392,7 @@ export function PatientChart({ patient, tab, onTabChange, onBack, onUpdate, onAd
       <div className="profile-main"><Avatar patient={patient} large /><div className="profile-identity"><div className="profile-name-line"><h1>{patient.name}</h1><span className="profile-active"><i />Active patient</span></div><div className="profile-meta"><span>{patient.patientNumber}</span><i />{ageFromBirthDate(patient.birthDate) ?? 'Age not recorded'}{ageFromBirthDate(patient.birthDate) === null ? '' : ' years old'}<i />{patient.sex || 'Sex not recorded'}<i />Patient since {shortDate(patient.joined)}</div><div className="profile-contact"><span><span className="contact-symbol">⌕</span>{patient.phone || 'No phone on file'}</span><span><span className="contact-symbol">✉</span>{patient.email || 'No email on file'}</span></div></div></div>
       <div className="profile-actions"><button className="button button-secondary" onClick={() => { setUploadError(''); uploadInputRef.current?.click() }} disabled={uploading}><FileUp size={15} />{uploading ? 'Parsing…' : 'Upload document'}</button><input ref={uploadInputRef} className="visually-hidden" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.tiff,application/pdf,image/png,image/jpeg,image/webp,image/tiff" aria-label="Choose a patient document" onChange={(event) => { void parseUploadedFile(event) }} /><button className="button button-secondary" onClick={onSchedule}><CalendarPlus size={15} />Schedule</button><button className="button button-primary" onClick={() => onTabChange('visit')}><Plus size={16} />Start visit</button><MoreMenu label="More patient actions" items={[{ label: 'Copy patient ID', icon: <Copy size={15} />, onSelect: () => { void copyPatientId() } }, { label: 'Schedule appointment', icon: <CalendarPlus size={15} />, onSelect: onSchedule }]} /></div>
     </section>
+    {uploading && <div className="upload-progress" role="status"><span className="upload-spinner" aria-hidden="true" /><span><strong>Reading document…</strong><small>Extracting the text for you to review. This can take a few seconds.</small></span></div>}
     {uploadError && <div className="upload-error" role="alert">{uploadError}</div>}
     <div className="chart-alert"><span className="alert-icon"><HeartPulse size={15} /></span><span><strong>Allergies:</strong> {patient.allergy}</span><span className="alert-divider" /><span><strong>Last visit:</strong> {patient.lastVisit === 'New patient' ? 'No visits yet' : shortDate(patient.lastVisit)}</span><button onClick={() => onTabChange('history')}>View history <ArrowRight size={13} /></button></div>
     <div className="chart-tabs">{tabs.map((item) => <button key={item.id} className={tab === item.id ? 'chart-tab chart-tab-active' : 'chart-tab'} onClick={() => onTabChange(item.id)}>{item.icon}{item.label}{item.id === 'history' && <span>{patient.records.length}</span>}{item.id === 'prescriptions' && <span>{patient.prescriptions.length}</span>}{item.id === 'documents' && <span>{patient.documents?.length ?? 0}</span>}</button>)}</div>
@@ -383,14 +409,14 @@ export function PatientChart({ patient, tab, onTabChange, onBack, onUpdate, onAd
     {tab === 'visit' && <div className="chart-content visit-grid">
       <section className="surface note-workspace"><div className="note-toolbar"><div><div className="section-kicker">CURRENT ENCOUNTER</div><h2>Visit documentation</h2></div><span className="autosave-state"><span className={saving ? 'save-dot saving-dot' : 'save-dot'} />{saving ? 'Saving note…' : 'Saved just now'}</span></div>
         <div className="encounter-banner"><span className="encounter-icon"><Stethoscope size={18} /></span><div><strong>Office visit</strong><small>{fullDate(dateKey(new Date()))} · {clinicianName}</small></div><span className="encounter-status">In progress</span></div>
-        <label className="field-label" htmlFor="live-note">Interview notes <span className="field-hint">Live-saved</span></label><textarea id="live-note" className="note-textarea" placeholder="Document the conversation as you go. Notes save automatically while you type…" value={patient.notes} onChange={(event) => onUpdate({ notes: event.target.value })} />
-        <div className="note-fields"><Field label="Signs" hint="Observed findings"><textarea value={signs} onChange={(event) => setSigns(event.target.value)} placeholder="e.g. Blood pressure, temperature, exam findings" /></Field><Field label="Symptoms" hint="Patient reported"><textarea value={symptoms} onChange={(event) => setSymptoms(event.target.value)} placeholder="e.g. Onset, duration, and associated symptoms" /></Field><Field label="Assessment / diagnosis"><input value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} placeholder="Add a working diagnosis" /></Field></div>
+        <label className="field-label" htmlFor="live-note">Interview notes <span className="field-hint">Live-saved</span></label><NotebookTextarea title="Interview notes" id="live-note" className="note-textarea" placeholder="Document the conversation as you go. Notes save automatically while you type…" value={patient.notes} onChange={(value) => onUpdate({ notes: value })} ink={patient.notesInk} onInkChange={(next) => onUpdate({ notesInk: next.length ? next : undefined })} />
+        <div className="note-fields"><NotebookField label="Signs" hint="Observed findings" value={signs} onChange={setSigns} ink={signsInk} onInkChange={setSignsInk} placeholder="e.g. Blood pressure, temperature, exam findings" /><NotebookField label="Symptoms" hint="Patient reported" value={symptoms} onChange={setSymptoms} ink={symptomsInk} onInkChange={setSymptomsInk} placeholder="e.g. Onset, duration, and associated symptoms" /><Field label="Assessment / diagnosis"><input value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} placeholder="Add a working diagnosis" /></Field></div>
         <div className="note-footer"><span><ShieldCheck size={14} />This note is stored in this browser demo.</span><button className="button button-primary" onClick={saveRecord}><Check size={16} />Save visit to chart</button></div>
       </section>
       <aside className="surface visit-context"><div className="section-kicker">CHART CONTEXT</div><h3>At a glance</h3><div className="context-patient"><Avatar patient={patient} /><span><strong>{patient.name}</strong><small>{ageFromBirthDate(patient.birthDate) ?? '—'} yrs · {patient.sex || '—'}</small></span></div><div className="context-divider" /><div className="context-row"><span>Allergies</span><strong className={patient.allergyStatus === 'none' ? 'context-good' : 'context-alert'}>{patient.allergy}</strong></div><div className="context-row"><span>Previous visits</span><strong>{patient.records.length}</strong></div><div className="context-row"><span>Active prescriptions</span><strong>{patient.prescriptions.length}</strong></div><button className="context-history-link" onClick={() => onTabChange('history')}>Review medical history <ArrowRight size={14} /></button><div className="context-tip"><span><ShieldCheck size={15} /></span><p>Keep notes clear and factual. Review the chart before saving the encounter.</p></div></aside>
     </div>}
 
-    {tab === 'history' && <div className="chart-content"><section className="surface history-card"><div className="section-heading"><div><div className="section-kicker">LONGITUDINAL RECORD</div><h2>Medical history</h2></div><button className="button button-soft" onClick={() => onTabChange('visit')}><Plus size={15} />Add visit note</button></div>{patient.records.length ? <div className="timeline">{patient.records.map((record) => <div className="timeline-item" key={record.id}><div className="timeline-marker"><span /></div><div className="timeline-date">{fullDate(record.date)}</div><RecordSummary record={record} /></div>)}</div> : <EmptyState icon={<FileText size={21} />} title="No medical history yet" text="A saved visit summary will appear here." action="Start a visit" onClick={() => onTabChange('visit')} />}</section></div>}
+    {tab === 'history' && <div className="chart-content"><section className="surface history-card"><div className="section-heading"><div><div className="section-kicker">LONGITUDINAL RECORD</div><h2>Medical history</h2></div><button className="button button-soft" onClick={() => onTabChange('visit')}><Plus size={15} />Add visit note</button></div>{patient.records.length ? <div className="timeline">{patient.records.map((record) => <div className="timeline-item" key={record.id}><div className="timeline-marker"><span /></div><div className="timeline-date-row"><div className="timeline-date">{fullDate(record.date)}</div>{editingRecordId !== record.id && <button type="button" className="text-button record-edit-button" aria-label={`Edit visit of ${fullDate(record.date)}: ${record.diagnosis || 'Visit note'}`} onClick={() => setEditingRecordId(record.id)}><Pencil size={13} />Edit</button>}</div>{editingRecordId === record.id ? <RecordEditor record={record} onCancel={() => setEditingRecordId(null)} onSave={(values) => saveRecordEdit(record, values)} /> : <RecordSummary record={record} />}</div>)}</div> : <EmptyState icon={<FileText size={21} />} title="No medical history yet" text="A saved visit summary will appear here." action="Start a visit" onClick={() => onTabChange('visit')} />}</section></div>}
 
     {tab === 'prescriptions' && <div className="chart-content rx-grid">
       <section className="surface rx-form-card"><div className="section-heading"><div><div className="section-kicker">MEDICATION ORDER</div><h2>New prescription</h2></div><span className="rx-draft-pill">Draft</span></div><form onSubmit={savePrescription} className="rx-form"><Field label="Medication name" required><input id="rx-medication" required value={rxForm.medication} onChange={(event) => setRxForm({ ...rxForm, medication: event.target.value })} placeholder="Search or enter medication" /></Field><div className="form-row"><Field label="Strength"><input value={rxForm.strength} onChange={(event) => setRxForm({ ...rxForm, strength: event.target.value })} placeholder="e.g. 10 mg" /></Field><Field label="Duration"><input value={rxForm.duration} onChange={(event) => setRxForm({ ...rxForm, duration: event.target.value })} placeholder="e.g. 7 days" /></Field></div><Field label="Directions for use"><textarea value={rxForm.instructions} onChange={(event) => setRxForm({ ...rxForm, instructions: event.target.value })} placeholder="Dose, route, and frequency" /></Field><Field label="Additional notes"><textarea value={rxForm.notes} onChange={(event) => setRxForm({ ...rxForm, notes: event.target.value })} placeholder="Optional patient instructions" /></Field><div className="rx-form-footer"><span><ShieldCheck size={14} />Review before printing</span><button className="button button-primary" type="submit"><Plus size={15} />Add to chart</button></div></form></section>
@@ -405,8 +431,44 @@ export function InfoBlock({ label, value, alert }: { label: string; value: strin
   return <div className="info-block"><span>{label}</span><strong className={alert ? 'info-alert' : ''}>{value}</strong></div>
 }
 
+export function editedTime(value: string) {
+  return new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+}
+
 export function RecordSummary({ record }: { record: MedicalRecord }) {
-  return <div className="record-summary"><div className="record-summary-title"><span className="record-icon"><Stethoscope size={16} /></span><strong>{record.diagnosis || 'Visit note'}</strong><span className="record-visit-label">Visit</span></div><div className="record-details">{record.triage && <div><span>Attendant triage · Chief complaint</span><p>{record.triage.complaint}{record.triage.notes ? ` · ${record.triage.notes}` : ''}</p></div>}{record.signs && <div><span>Signs</span><p>{record.signs}</p></div>}{record.symptoms && <div><span>Symptoms</span><p>{record.symptoms}</p></div>}{record.notes && <div><span>Interview notes</span><p>{record.notes}</p></div>}{!record.triage && !record.signs && !record.symptoms && !record.notes && <p className="muted-copy">No signs or symptoms recorded.</p>}</div></div>
+  return <div className="record-summary"><div className="record-summary-title"><span className="record-icon"><Stethoscope size={16} /></span><strong>{record.diagnosis || 'Visit note'}</strong>{record.updatedAt ? <span className="record-visit-label record-edited-label">Last edited <time dateTime={record.updatedAt}>{editedTime(record.updatedAt)}</time></span> : <span className="record-visit-label">Visit</span>}</div><div className="record-details">{record.triage && <div><span>Attendant triage · Chief complaint</span><p>{record.triage.complaint}{record.triage.notes ? ` · ${record.triage.notes}` : ''}</p></div>}<RecordNote label="Signs" text={record.signs} ink={record.handwriting?.signs} /><RecordNote label="Symptoms" text={record.symptoms} ink={record.handwriting?.symptoms} /><RecordNote label="Interview notes" text={record.notes} ink={record.handwriting?.notes} />{!record.triage && !record.signs && !record.symptoms && !record.notes && !noteInk(record.handwriting) && <p className="muted-copy">No signs or symptoms recorded.</p>}</div></div>
+}
+
+// One part of a saved visit: its text, its handwriting kept as written, or both.
+function RecordNote({ label, text, ink }: { label: string; text?: string; ink?: Ink }) {
+  if (!text && !hasInk(ink)) return null
+  return <div><span>{label}</span>{text && <p>{text}</p>}{hasInk(ink) && <InkPreview ink={ink} label={`Handwritten ${label.toLowerCase()}`} />}</div>
+}
+
+// Edits the clinical text of a saved visit in place. Triage and any allergy decision are shown as recorded, not edited.
+function RecordEditor({ record, onCancel, onSave }: { record: MedicalRecord; onCancel: () => void; onSave: (values: RecordEditValues) => string | null }) {
+  const [values, setValues] = useState(() => recordEditValues(record))
+  const [error, setError] = useState('')
+  function update(change: Partial<RecordEditValues>) {
+    setValues((current) => ({ ...current, ...change }))
+    if (error) setError('')
+  }
+  const updateInk = (field: InkField) => (next: Ink) => {
+    setValues((current) => ({ ...current, handwriting: { ...current.handwriting, [field]: next } }))
+    if (error) setError('')
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    setError(onSave(values) ?? '')
+  }
+  return <form className="record-summary record-editor" aria-label="Edit visit note" onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel() }}>
+    {record.triage && <div className="record-editor-fixed"><span>Attendant triage · Chief complaint (not editable)</span><p>{record.triage.complaint}{record.triage.notes ? ` · ${record.triage.notes}` : ''}</p></div>}
+    <Field label="Assessment / diagnosis"><input autoFocus maxLength={500} value={values.diagnosis} onChange={(event) => update({ diagnosis: event.target.value })} placeholder="Add a working diagnosis" /></Field>
+    <div className="record-editor-row"><NotebookField label="Signs" hint="Observed findings" value={values.signs} onChange={(value) => update({ signs: value })} ink={values.handwriting?.signs} onInkChange={updateInk('signs')} /><NotebookField label="Symptoms" hint="Patient reported" value={values.symptoms} onChange={(value) => update({ symptoms: value })} ink={values.handwriting?.symptoms} onInkChange={updateInk('symptoms')} /></div>
+    <NotebookField label="Interview notes" value={values.notes} onChange={(value) => update({ notes: value })} ink={values.handwriting?.notes} onInkChange={updateInk('notes')} />
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <div className="record-editor-footer">{record.updatedAt ? <small>Last edited <time dateTime={record.updatedAt}>{editedTime(record.updatedAt)}</time></small> : <small>Not edited since it was saved</small>}<div><button type="button" className="button button-secondary" onClick={onCancel}>Cancel</button><button type="submit" className="button button-primary"><Check size={15} />Save changes</button></div></div>
+  </form>
 }
 
 export function PrescriptionPrint({ prescription, patient }: { prescription: Prescription; patient: Patient }) {

@@ -479,8 +479,10 @@
   .patient-booking-body { gap: 18px; padding: 20px; }
   .patient-booking-date,
   .online-booking-date { width: 100%; }
-  .patient-slot-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
-  .patient-slot { min-height: 62px; padding: 10px 12px; }
+  .patient-slot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .patient-slot { min-height: 58px; padding: 9px 10px; }
+  .patient-slot-time { font-size: 14px; }
+  .patient-slot-state { font-size: 10px; }
   .patient-booking-form { padding: 18px; }
   .patient-booking-form .role-demo-button-primary { justify-self: stretch; width: 100%; }
   .patient-upcoming li { grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; padding: 14px; }
