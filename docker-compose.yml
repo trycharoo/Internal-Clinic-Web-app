@@ -40,9 +40,10 @@ services:
       retries: 10
 
   api:
-    image: node:22-alpine
-    working_dir: /app
-    command: ["node", "server.mjs"]
+    # Built from the workspace so `pg` comes from the lockfile. Rebuild after editing the API: docker compose up --build
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
     environment:
       NODE_ENV: development
       PORT: 3000
@@ -56,8 +57,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in your environment or .env file}
       DOC_PARSER_URL: ${DOC_PARSER_URL:-}
       DOC_PARSER_API_KEY: ${DOC_PARSER_API_KEY:-}
-    volumes:
-      - ./apps/api:/app
+      CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-Asia/Manila}
+      # Base URL phones use to reach the app, for the QR check-in link, e.g. http://192.168.1.20:5173
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-}
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     depends_on:
@@ -80,13 +82,15 @@ services:
       PNPM_STORE_DIR: /pnpm/store
       VITE_API_URL: http://localhost:${API_PORT:-3000}
       VITE_API_PROXY_TARGET: http://api:3000
+      FRONTEND_BIND_HOST: ${FRONTEND_BIND_HOST:-127.0.0.1}
     volumes:
       - .:/app
       - root_node_modules:/app/node_modules
       - frontend_node_modules:/app/apps/frontend/node_modules
       - pnpm_store:/pnpm/store
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+      # Loopback only by default. Set FRONTEND_BIND_HOST=0.0.0.0 to reach the demo from a phone on the same Wi-Fi.
+      - "${FRONTEND_BIND_HOST:-127.0.0.1}:${FRONTEND_PORT:-5173}:5173"
     depends_on:
       api:
         condition: service_healthy

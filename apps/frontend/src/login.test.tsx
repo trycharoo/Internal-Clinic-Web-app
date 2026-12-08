@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { storageKeys } from './test/fixtures'
-import { createUser, demoAccounts, openChart, renderDemo, savedPatients, savedQueue, seedBaseStorage, signIntoDemo } from './test/helpers'
+import { createUser, demoAccounts, openChart, renderDemo, savedPatients, savedQueue, seedBaseStorage, seedQueue, signIntoDemo } from './test/helpers'
+import { testClinic } from './test/testClinic'
 
 beforeEach(() => {
   seedBaseStorage()
@@ -46,22 +47,19 @@ describe('demo controls and session preservation', () => {
     expect(savedPatients()[0].prescriptions).toEqual([])
   })
 
-  it('resets changed clinic records, online dates, and queue state to the repeatable synthetic scenario', async () => {
-    localStorage.setItem(storageKeys.onlineDates, JSON.stringify(['2026-11-10']))
-    localStorage.setItem(storageKeys.queue, JSON.stringify({
-      date: new Date().toISOString().slice(0, 10),
-      token: 'old-token',
-      isOpen: true,
-      entries: [{ id: 'q-old', number: '001', name: 'Test', phone: '0917', joinedAt: new Date().toISOString(), status: 'waiting' }],
-    }))
+  it('resets this browser’s synthetic charts to the starting set, and leaves bookings and today’s queue on the clinic server', async () => {
+    testClinic.handle('PUT', '/api/booking-days', JSON.stringify({ dates: ['2026-11-10'] }))
+    seedQueue({ entries: [{ id: 'q-old', number: 'R-001', name: 'Test', phone: '0917', joinedAt: new Date().toISOString(), status: 'waiting' }] })
     const user = createUser()
     renderDemo()
     await user.click(screen.getByRole('button', { name: 'Reset demo' }))
     expect(await screen.findByRole('heading', { name: /Good morning, Maya/ })).toBeInTheDocument()
-    expect(screen.getByText('Paolo Mendoza')).toBeInTheDocument()
     expect(savedPatients()).toHaveLength(5)
-    expect(savedQueue()).toBeNull()
-    expect(JSON.parse(localStorage.getItem(storageKeys.onlineDates)!)).toEqual([])
+    await user.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: /^Patients/ }))
+    expect(screen.getByText('Paolo Mendoza')).toBeInTheDocument()
+    // The clinic server keeps its shared data: a reset in one browser must not erase another device’s queue or bookings.
+    expect(savedQueue().entries).toHaveLength(1)
+    expect(testClinic.state.bookingDays).toEqual(['2026-11-10'])
   })
 })
 
@@ -215,7 +213,7 @@ describe('role-specific sign-in forms and routes', () => {
   it('enforces role UI boundaries for Patient and Attendant and keeps public check-in isolated', async () => {
     const today = new Date()
     const date = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-    localStorage.setItem(storageKeys.queue, JSON.stringify({ date, token: 'test-daily-token', isOpen: true, entries: [] }))
+    seedQueue({ date, token: 'test-daily-token', entries: [] })
 
     const user = createUser()
     const view = render(<App />)
@@ -227,7 +225,7 @@ describe('role-specific sign-in forms and routes', () => {
     expect(screen.queryByRole('button', { name: /New walk-in|Book appointment|Record triage|Prescriptions|Clinical notes/ })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Open patient check-in' }))
-    expect(screen.getByRole('heading', { name: 'Join today’s queue' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Join today’s queue' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Back to clinic' }))
     expect(window.location.pathname).toBe('/demo/patient')
     expect(screen.getByRole('heading', { name: 'Welcome, Sofia.' })).toBeInTheDocument()

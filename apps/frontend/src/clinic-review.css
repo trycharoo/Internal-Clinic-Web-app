@@ -86,3 +86,23 @@
 .manual-urgent {
   border-color: #b42318;
 }
+
+/* Clinic server status: a visible banner (never stale data) for an unreachable or failing server, and a loading note. */
+.server-error-banner { display: flex; align-items: flex-start; gap: 11px; margin: 12px 0; padding: 12px 13px; border: 1px solid #f0cfc7; border-radius: 9px; color: #7a3d33; background: #fff7f5; font-size: 12px; line-height: 1.5; }
+.server-error-banner strong { display: block; color: #8a3e32; font-size: 12.5px; }
+.server-error-banner p { margin: 2px 0 0; }
+.server-error-banner > div { flex: 1 1 auto; min-width: 0; }
+.server-error-banner .button { flex: 0 0 auto; align-self: center; }
+.server-error-icon { display: inline-flex; flex: 0 0 auto; margin-top: 1px; color: #b8584a; }
+.server-loading { margin: 10px 0; color: #7d908d; font-size: 12px; }
+.toast-error { border-color: #f0cfc7; color: #8a3e32; }
+.toast-error svg { color: #b8584a; }
+.queue-ticket-lane { margin-top: 4px; color: #4e696d; font-size: 12px; font-weight: 650; }
+
+/* The public check-in must not scroll sideways on a phone. Keep the ticket number and the form inside the screen. */
+@media (max-width: 480px) {
+  .queue-checkin-shell { overflow-x: hidden; }
+  .queue-checkin-card { width: 100%; }
+  .queue-ticket > strong { font-size: 56px; letter-spacing: -1px; overflow-wrap: anywhere; }
+  .server-error-banner { flex-wrap: wrap; }
+}

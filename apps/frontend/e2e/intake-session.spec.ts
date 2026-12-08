@@ -12,8 +12,8 @@ async function generateTodaysQr(page: Page, closesAt?: string) {
 }
 
 test('check-in closes at the closing time the doctor set, even while a patient is still filling in the form', async ({ page }) => {
-  // The clock runs normally from 09:00 in Manila, so the closing time can pass while the page stays open.
-  await page.clock.install({ time: new Date('2026-11-09T01:00:00Z') })
+  // The page's time is set explicitly at each step (timers keep running), so the closing time passes while the form stays open.
+  await page.clock.setFixedTime(new Date('2026-11-09T01:00:00Z'))
   await page.goto('/')
   const before = await savedPatientCount(page)
 
@@ -23,7 +23,7 @@ test('check-in closes at the closing time the doctor set, even while a patient i
   })
 
   await test.step('16:58 A patient opens the form from her patient view and starts typing', async () => {
-    await page.clock.runFor(7 * 60 * 60 * 1000 + 58 * 60 * 1000)
+    await page.clock.setFixedTime(new Date('2026-11-09T08:58:00Z'))
     await signInAs(page, 'Patient')
     await page.getByRole('button', { name: 'Open patient check-in' }).click()
     await page.getByLabel(/^Full name/).fill('Teresita Salazar')
@@ -33,8 +33,9 @@ test('check-in closes at the closing time the doctor set, even while a patient i
   })
 
   await test.step('17:01 The closing time passes, and the form is replaced by the closed notice without anyone pressing a button', async () => {
-    await page.clock.runFor(3 * 60 * 1000)
-    await expect(page.getByRole('status')).toContainText('Check-in closed at 17:00')
+    await page.clock.setFixedTime(new Date('2026-11-09T09:01:00Z'))
+    // The public check-in does not report the closing time, so it says that check-in has closed for the day.
+    await expect(page.getByRole('status')).toContainText('Check-in has closed for today')
     await expect(page.getByLabel(/^Full name/)).toHaveCount(0)
     expect(await savedQueueEntries(page)).toHaveLength(0)
     expect(await savedPatientCount(page)).toBe(before)

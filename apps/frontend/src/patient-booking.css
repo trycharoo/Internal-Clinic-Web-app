@@ -1,70 +1,440 @@
-/* Patient online booking (demo) and the doctor's online booking panel. */
+/* Patient online booking (demo) and the doctor's online booking panel.
+   Sizes are px, not rem: the app root is scaled to 20.5px (index.css), which would inflate this demo's text. */
+
+/* Spans the full width below the welcome and check-in cards. */
 .patient-booking-card {
+  grid-column: 1 / -1;
   display: grid;
-  gap: 12px;
-  margin-top: 16px;
+  min-width: 0;
+  border-radius: 16px;
+}
+
+.patient-booking-card > .role-demo-section-heading {
+  padding: 28px 28px 22px;
+  border-bottom-color: #e3ebe4;
+}
+
+.patient-booking-card .role-demo-kicker {
+  color: #5f7a6b;
+  font-size: 10px;
+}
+
+.patient-booking-card .role-demo-section-heading h2 {
+  margin: 10px 0 0;
+  color: #2f5043;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: -.5px;
+  text-wrap: balance;
+}
+
+.patient-booking-card .role-demo-section-heading p {
+  max-width: 560px;
+  margin: 10px 0 0;
+  color: #63776b;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+/* One 20px rhythm between the sections of the body. */
+.patient-booking-body {
+  display: grid;
+  gap: 20px;
+  padding: 24px 28px 28px;
+}
+
+/* Date picker paired with the accepting / not accepting pill. */
+.patient-booking-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 20px;
 }
 
 .patient-booking-date {
   display: grid;
-  gap: 4px;
-  max-width: 220px;
-  font-size: 0.9rem;
+  gap: 7px;
+  width: min(100%, 260px);
+  color: #4f6b5e;
+  font-size: 12px;
+  font-weight: 600;
 }
 
+.patient-booking-toolbar .role-demo-intake-status {
+  padding: 7px 12px;
+  font-size: 11px;
+  transition: background-color .3s ease, border-color .3s ease, color .3s ease;
+}
+
+/* Capped at a readable line length. */
 .patient-booking-status {
+  max-width: 620px;
   margin: 0;
-  font-size: 0.92rem;
+  color: #5d7360;
+  font-size: 13px;
+  line-height: 1.7;
 }
 
+/* One input look for the patient date, the reason, and the doctor's date: 42px tall, 8px radius, #d5e0d8 border. */
+.patient-booking-date input,
+.patient-booking-form input,
+.online-booking-date input {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #d5e0d8;
+  border-radius: 8px;
+  outline: 0;
+  color: #243e42;
+  background: #fff;
+  font-size: 14px;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.patient-booking-date input:focus-visible,
+.patient-booking-form input:focus-visible,
+.online-booking-date input:focus-visible {
+  border-color: #277866;
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(39, 120, 102, .18);
+}
+
+/* Key for the time cards. Each swatch copies the state it explains. */
+.patient-slot-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #63776b;
+  font-size: 12px;
+}
+
+.patient-slot-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.patient-legend-swatch {
+  width: 20px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1px solid #c6d9cb;
+  border-radius: 5px;
+  background: #fff;
+}
+
+.patient-legend-swatch.is-selected {
+  border-color: #277866;
+  background: #eaf2e8;
+  box-shadow: inset 0 0 0 1px #277866;
+}
+
+.patient-legend-swatch.is-booked {
+  border-color: #e0e9e3;
+  background: #eef3f0;
+}
+
+.patient-legend-swatch.is-unavailable {
+  border-style: dashed;
+  border-color: #c9d6cd;
+  background: #fbfcfb;
+}
+
+/* Time cards, two lines each: the time, then its state.
+   Open is solid white, selected is sage with a ring and a check badge, booked is filled and muted, passed or not open is dashed. */
 .patient-slot-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .patient-slot {
-  border: 1px solid #c9d8da;
-  border-radius: 8px;
-  background: #ffffff;
-  padding: 8px 10px;
+  position: relative;
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-height: 66px;
+  padding: 12px 14px;
+  border: 1px solid #c6d9cb;
+  border-radius: 12px;
+  background: #fff;
+  color: #2d5045;
   text-align: left;
-  font-size: 0.88rem;
   cursor: pointer;
+  transition: transform .2s cubic-bezier(.2, .8, .2, 1), border-color .2s ease, background-color .2s ease, box-shadow .2s ease;
 }
 
-.patient-slot[aria-pressed='true'] {
-  border-color: #2f7f86;
-  background: #e8f4f4;
+/* The grid remounts when the day changes, so its cards ease in one after another. */
+.patient-slot-grid > .patient-slot {
+  animation: role-demo-rise .42s cubic-bezier(.2, .8, .2, 1) backwards;
 }
+
+.patient-slot-grid > .patient-slot:nth-child(2) { animation-delay: 24ms; }
+.patient-slot-grid > .patient-slot:nth-child(3) { animation-delay: 48ms; }
+.patient-slot-grid > .patient-slot:nth-child(4) { animation-delay: 72ms; }
+.patient-slot-grid > .patient-slot:nth-child(5) { animation-delay: 96ms; }
+.patient-slot-grid > .patient-slot:nth-child(6) { animation-delay: 120ms; }
+.patient-slot-grid > .patient-slot:nth-child(7) { animation-delay: 144ms; }
+.patient-slot-grid > .patient-slot:nth-child(n+8) { animation-delay: 168ms; }
 
 .patient-slot:disabled {
   cursor: not-allowed;
-  color: #6b7c80;
-  background: #f4f6f6;
+}
+
+.patient-slot-time {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -.2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.patient-slot-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #277866;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Corner badge on the chosen time. It pops in with a small overshoot. */
+.patient-slot-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #fff;
+  background: #277866;
+  box-shadow: 0 4px 10px -4px rgba(39, 120, 102, .7);
+  animation: role-demo-pop .34s cubic-bezier(.2, .9, .3, 1.25) backwards;
+}
+
+.patient-booking-card .patient-slot:not(:disabled):hover {
+  border-color: #277866;
+  background: #f7fbf6;
+  box-shadow: 0 8px 18px -14px rgba(39, 120, 102, .6);
+  transform: translateY(-1px);
+}
+
+.patient-booking-card .patient-slot:not(:disabled):active {
+  transform: scale(.98);
+}
+
+.patient-booking-card .patient-slot:focus-visible {
+  outline: 2px solid #277866;
+  outline-offset: 3px;
+}
+
+.patient-booking-card .patient-slot[aria-pressed='true'] {
+  border-color: #277866;
+  background: #eaf2e8;
+  box-shadow: 0 0 0 3px rgba(39, 120, 102, .14);
+}
+
+.patient-booking-card .patient-slot[aria-pressed='true'] .patient-slot-state {
+  color: #216c5c;
 }
 
 .patient-slot-booked:disabled {
-  text-decoration: line-through;
+  border-color: #e0e9e3;
+  background: #eef3f0;
 }
 
+.patient-slot-booked:disabled .patient-slot-time {
+  color: #4c6357;
+}
+
+.patient-slot-booked:disabled .patient-slot-state {
+  color: #5f7267;
+}
+
+.patient-slot-passed:disabled,
+.patient-slot-not-accepting:disabled {
+  border-style: dashed;
+  border-color: #c9d6cd;
+  background: #fbfcfb;
+}
+
+.patient-slot-passed:disabled .patient-slot-time,
+.patient-slot-not-accepting:disabled .patient-slot-time {
+  color: #65796d;
+}
+
+.patient-slot-passed:disabled .patient-slot-state,
+.patient-slot-not-accepting:disabled .patient-slot-state {
+  color: #5f7267;
+}
+
+/* Selection summary: a soft sage card that states the day and time before the visit is confirmed. */
 .patient-booking-form {
   display: grid;
-  gap: 8px;
-  max-width: 480px;
+  gap: 16px;
+  width: min(100%, 620px);
+  padding: 20px 22px;
+  border: 1px solid #cfe2d1;
+  border-radius: 14px;
+  background: #eaf2e8;
+  animation: role-demo-rise .36s cubic-bezier(.2, .8, .2, 1) backwards;
+}
+
+.patient-booking-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.patient-booking-summary > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.patient-booking-summary > div > span {
+  color: #4f6b5e;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.patient-booking-summary strong {
+  color: #2d5045;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: -.3px;
+}
+
+.patient-booking-summary-time {
+  color: #216c5c;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.patient-booking-form > label {
+  display: grid;
+  gap: 7px;
+  color: #4f6b5e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Same button style as the check-in action on this page; only the width and press motion differ. */
+.patient-booking-form .role-demo-button-primary {
+  justify-self: start;
+  min-width: 168px;
+  transition: background-color .2s ease, transform .15s ease;
+}
+
+.patient-booking-form .role-demo-button-primary:active {
+  transform: scale(.98);
+}
+
+/* Upcoming appointments: one card row each. */
+.patient-booking-card h3 {
+  margin: 0;
+  padding-top: 24px;
+  border-top: 1px solid #e7ede7;
+  color: #385b47;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.2px;
 }
 
 .patient-upcoming {
+  display: grid;
+  gap: 10px;
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
+  list-style: none;
 }
 
 .patient-upcoming li {
   display: grid;
-  gap: 2px;
-  margin-bottom: 6px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #dfe8e1;
+  border-radius: 12px;
+  background: #fbfdfb;
 }
 
+.patient-upcoming-date {
+  display: grid;
+  justify-items: center;
+  min-width: 48px;
+  color: #2d5045;
+  text-align: center;
+}
+
+.patient-upcoming-date > span {
+  color: #277866;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.patient-upcoming-date > strong {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+.patient-upcoming-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.patient-upcoming-copy > strong {
+  color: #2d5045;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.patient-upcoming-copy > span {
+  color: #5d7360;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.patient-upcoming-badge {
+  padding: 5px 10px;
+  border: 1px solid #d5e4cf;
+  border-radius: 999px;
+  color: #487144;
+  background: #f0f6e9;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.patient-booking-card .role-demo-small-note {
+  margin: 0;
+  color: #64786c;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* Doctor's online booking panel (App.tsx). Same input look as the patient date field. */
 .online-booking-card {
   display: flex;
   flex-wrap: wrap;
@@ -77,7 +447,8 @@
 
 .online-booking-copy p {
   margin: 4px 0 0;
-  font-size: 0.92rem;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .online-booking-controls {
@@ -89,6 +460,59 @@
 
 .online-booking-date {
   display: grid;
-  gap: 4px;
-  font-size: 0.85rem;
+  gap: 7px;
+  width: min(100%, 240px);
+  color: #4f6b5e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 1050px) {
+  .patient-booking-card > .role-demo-section-heading { padding: 24px 24px 20px; }
+  .patient-booking-card .role-demo-section-heading h2 { font-size: 26px; }
+  .patient-booking-body { padding: 24px; }
+}
+
+@media (max-width: 700px) {
+  .patient-booking-card > .role-demo-section-heading { padding: 22px 20px 18px; }
+  .patient-booking-card .role-demo-section-heading h2 { font-size: 24px; }
+  .patient-booking-body { gap: 18px; padding: 20px; }
+  .patient-booking-date,
+  .online-booking-date { width: 100%; }
+  .patient-slot-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+  .patient-slot { min-height: 62px; padding: 10px 12px; }
+  .patient-booking-form { padding: 18px; }
+  .patient-booking-form .role-demo-button-primary { justify-self: stretch; width: 100%; }
+  .patient-upcoming li { grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; padding: 14px; }
+  .patient-upcoming-badge { grid-column: 2; justify-self: start; }
+}
+
+@media (max-width: 360px) {
+  .patient-booking-card > .role-demo-section-heading { padding: 20px 16px 16px; }
+  .patient-booking-card .role-demo-section-heading h2 { font-size: 22px; }
+  .patient-booking-body { padding: 16px; }
+  .patient-slot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .patient-slot-time { font-size: 14px; }
+  .patient-booking-summary strong { font-size: 18px; }
+  .patient-booking-form { padding: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .patient-slot-grid > .patient-slot,
+  .patient-slot-check,
+  .patient-slot,
+  .patient-booking-form,
+  .patient-booking-form .role-demo-button-primary,
+  .patient-booking-toolbar .role-demo-intake-status,
+  .patient-booking-date input,
+  .patient-booking-form input {
+    animation: none;
+    transition: none;
+  }
+
+  .patient-booking-card .patient-slot:not(:disabled):hover,
+  .patient-booking-card .patient-slot:not(:disabled):active,
+  .patient-booking-form .role-demo-button-primary:active {
+    transform: none;
+  }
 }

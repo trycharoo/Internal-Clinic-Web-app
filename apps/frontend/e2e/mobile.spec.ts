@@ -39,7 +39,7 @@ test('mobile navigation drawer opens patients directory and patient chart cleanl
   expect(await hasNoHorizontalOverflow(page)).toBe(true)
 })
 
-test('patient self check-in form and queue status board fit cleanly on mobile', async ({ page }) => {
+test('patient self check-in form and ticket fit cleanly on mobile', async ({ page }) => {
   await page.getByRole('button', { name: 'Explore demo workspace' }).click()
   await navigate(page, /^Daily queue/)
   await page.getByRole('button', { name: 'Generate today’s QR' }).click()
@@ -47,8 +47,8 @@ test('patient self check-in form and queue status board fit cleanly on mobile', 
 
   await signInAs(page, 'Patient')
   await checkInAsPatient(page, { name: 'Sofia Reyes', phone: '0917-555-0142', birthDate: '1994-05-12', allergyStatus: 'none' })
-  await expect(page.getByRole('status')).toContainText('R-001')
-  await expect(page.getByLabel('Queue status')).toContainText('You are next.')
+  await expect(page.getByTestId('check-in-receipt')).toContainText('R-001')
+  await expect(page.getByTestId('check-in-receipt')).toContainText('Regular (adult)')
   expect(await hasNoHorizontalOverflow(page)).toBe(true)
 })
 

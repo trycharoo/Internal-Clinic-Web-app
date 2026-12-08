@@ -8,6 +8,8 @@ response_file=$(mktemp)
 export POSTGRES_DB=clinic_test POSTGRES_USER=clinic_test
 export POSTGRES_PASSWORD=isolated-postgres-test-password
 export REDIS_PASSWORD=isolated-redis-test-password
+# A documentation-range address stands in for the LAN URL, so the API's checkInUrl can be asserted.
+export PUBLIC_APP_URL=http://192.0.2.10:5173 CLINIC_TIMEZONE=Asia/Manila
 export FRONTEND_PORT=0 API_PORT=0 POSTGRES_PORT=0 REDIS_PORT=0
 
 compose() {
@@ -34,9 +36,19 @@ api_address=$(compose port api 3000)
 curl --fail --silent --show-error "http://$api_address/health" > "$response_file"
 grep -q '"clinic-api"' "$response_file"
 frontend_address=$(compose port frontend 5173)
+# LAN exposure is opt-in: without FRONTEND_BIND_HOST the dev server is published on loopback only.
+case "$frontend_address" in 127.0.0.1:*) ;; *) echo "Frontend published beyond loopback by default: $frontend_address" >&2; exit 1 ;; esac
 curl --fail --silent --show-error "http://$frontend_address/" > "$response_file"
 grep -q '<div id="root"></div>' "$response_file"
 proxy_status=$(curl --silent --output "$response_file" --write-out '%{http_code}' --request POST "http://$frontend_address/api/documents/parse")
 test "$proxy_status" -eq 503
 grep -q 'Document parsing is not configured' "$response_file"
-printf '%s\n' 'Compose, PostgreSQL regressions, Redis, API health and frontend/API proxy smoke checks passed.'
+# The clinic API routes are reachable through the frontend dev proxy, which is how a phone reaches them.
+curl --fail --silent --show-error "http://$frontend_address/api/booking-days" > "$response_file"
+grep -q '"dates"' "$response_file"
+# API integration tests run against the real PostgreSQL in this disposable stack.
+(cd apps/api && API_BASE_URL="http://$api_address" EXPECT_PUBLIC_APP_URL="$PUBLIC_APP_URL" node --test --test-concurrency=1 integration.test.mjs)
+# Cross-device journeys: separate browser contexts drive this stack's frontend, which reaches the real API and PostgreSQL.
+# Needs the frontend's Playwright Chromium (pnpm --filter @clinic/frontend exec playwright install chromium).
+PLAYWRIGHT_BASE_URL="http://$frontend_address" CLINIC_PUBLIC_APP_URL="$PUBLIC_APP_URL" pnpm --filter @clinic/frontend test:e2e:stack
+printf '%s\n' 'Compose, PostgreSQL regressions, Redis, API health, API integration, cross-device browser and frontend/API proxy smoke checks passed.'
