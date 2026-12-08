@@ -1,11 +1,11 @@
 # Internal Clinic Web App
 
-A clinic operations demo structured as a `pnpm` monorepo with a React frontend, a Node.js API proxy, a PostgreSQL schema, a standalone document-parser service, and a Docker Compose development environment. The API currently provides only a document-parser proxy; patient and visit data remain sample data stored in the current browser.
+A clinic operations demo structured as a `pnpm` monorepo with a React frontend, a Node.js API proxy, a PostgreSQL schema, a standalone document-parser service, and a Docker Compose development environment. The API provides a document-parser proxy and a first, **unauthenticated** demo backend for bookings and today's QR check-in/queue (see [docs/API.md](docs/API.md)); charts, triage and visit data remain sample data stored in the current browser.
 
 ## Repository layout
 
 - [`apps/frontend`](apps/frontend) (`@clinic/frontend`) — React + TypeScript + Vite SPA, Vitest suite, Playwright E2E suite, and Nginx production container
-- [`apps/api`](apps/api) (`@clinic/api`) — Node.js HTTP server (`server.mjs`) and [`apps/api/db`](apps/api/db) PostgreSQL schema + SQL regression tests
+- [`apps/api`](apps/api) (`@clinic/api`) — Node.js HTTP server (`server.mjs`, `lib/`) and [`apps/api/db`](apps/api/db) PostgreSQL schema + SQL regression tests
 - [`apps/doc-parser`](apps/doc-parser) — Standalone Python/FastAPI OCR & PDF text-extraction service with its own [`apps/doc-parser/mise.toml`](apps/doc-parser/mise.toml) (excluded from `pnpm` workspaces)
 - [`packages`](packages/README.md) — Placeholder for future shared internal workspace packages
 - Root shared config: [`package.json`](package.json), [`pnpm-workspace.yaml`](pnpm-workspace.yaml), [`mise.toml`](mise.toml), [`tsconfig.base.json`](tsconfig.base.json), [`docker-compose.yml`](docker-compose.yml), [`.env.example`](.env.example), [`scripts/`](scripts), and [`docs/`](docs/SRS.md)
@@ -16,7 +16,7 @@ For the full local stack:
 
 - Git
 - Docker Desktop with Docker Compose v2, or Docker Engine with the Compose plugin
-- Free local ports `5173` (frontend), `3000` (API proxy), and `5432` (PostgreSQL)
+- Free local ports `5173` (frontend), `3000` (API), and `5432` (PostgreSQL)
 
 For running only the workspace apps without Docker:
 
@@ -63,9 +63,20 @@ To stop the services:
 docker compose down
 ```
 
-To also delete the local database, Redis, and frontend dependency volumes, run `docker compose down -v`.
+To also delete the local database, Redis, and frontend dependency volumes, run `docker compose down -v`. The database schema is applied only to an empty volume, so run `docker compose down -v` after pulling schema changes (this deletes the demo data). The API image is built from the workspace; add `--build` to `docker compose up` after editing the API.
 
 The default host ports are `5173`, `3000`, and `5432`. If one is already in use, change `FRONTEND_PORT`, `API_PORT`, or `POSTGRES_PORT` in `.env`.
+
+## Demo on a phone over Wi-Fi
+
+To scan the check-in QR with a real phone, the stack must be reachable on your LAN. This is opt-in; by default everything is published on `127.0.0.1` only.
+
+1. Find your computer's LAN IP, for example `ipconfig getifaddr en0` on macOS or `hostname -I` on Linux (say `192.168.1.20`). The phone and computer must be on the same Wi-Fi.
+2. In `.env` set `FRONTEND_BIND_HOST=0.0.0.0` and `PUBLIC_APP_URL=http://192.168.1.20:5173` (use your IP and `FRONTEND_PORT`). Optionally set `CLINIC_TIMEZONE` (default `Asia/Manila`).
+3. Start from a fresh database: `docker compose down -v && docker compose up --build`.
+4. Open `http://192.168.1.20:5173` on the computer, and the QR (which encodes `PUBLIC_APP_URL/?queue=<token>`) on the phone. Allow incoming connections if your firewall asks.
+
+**Synthetic data only, no authentication.** While `FRONTEND_BIND_HOST=0.0.0.0`, anyone on the same network can reach the demo app and the API behind it. Use a network you trust, enter no real patient data, and set `FRONTEND_BIND_HOST` back to `127.0.0.1` afterwards. Only the frontend is published on the LAN; PostgreSQL, Redis and the API stay on loopback (the phone reaches the API through the frontend's `/api` proxy).
 
 ## Run without Docker
 
@@ -141,9 +152,9 @@ See [testing and delivery](docs/TESTING.md) for commands, reports, CI jobs, and 
 
 ## Current demo limitations
 
-- The API currently provides only the document-parser proxy. PostgreSQL and Redis start for local development, but patient and visit screens do not use them.
+- The API serves bookings, the days open for online booking, today's intake session, public QR check-in and today's queue from PostgreSQL ([docs/API.md](docs/API.md)), but **it has no authentication or authorization** and the frontend does not call it yet. QR check-in issues a numbered ticket immediately, with no staff-acceptance step (a documented demo simplification of SRS INT-03/04). Charts, triage, consultations, prescriptions and documents are not server-backed. Synthetic data only.
 - The document parser runs on the supplied InstaBox and may pause under its free-plan runtime limits. Its URL can wake an idle box, but this is a trial integration, not an always-on production deployment.
-- Patient, appointment, and queue demo data is stored in browser `localStorage`. Queue check-ins do not synchronize between different browsers or devices.
+- Until the frontend is wired to the API, patient, appointment, and queue demo data is stored in browser `localStorage`, and check-ins do not synchronize between browsers or devices.
 - Patients can book online in the demo Patient view on days the doctor has opened, but that view is signed in with a sample account. The sign-in is not authentication, and patients cannot yet cancel or reschedule online.
 - `apps/api/db/init.sql` runs when Docker creates a new, empty PostgreSQL data volume. Existing volumes are not reinitialized on subsequent starts.
 - Public sample credentials select browser-only role views; real authentication, server-enforced roles, server-backed triage/visit transitions, and audit history remain planned. The local connected encounter and its prescription output remain a demo draft, not a finalized clinical record.
