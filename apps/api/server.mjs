@@ -1,4 +1,7 @@
 import { createServer } from 'node:http'
+import { handleClinicRequest } from './lib/router.mjs'
+import { createClinicService } from './lib/service.mjs'
+import { assertTimeZone } from './lib/rules.mjs'
 
 const port = Number(process.env.PORT || 3000)
 const maxProxyBodyBytes = 26 * 1024 * 1024
@@ -8,11 +11,31 @@ function sendJson(response, status, body) {
   response.end(JSON.stringify(body))
 }
 
-export function createApiServer({ parserUrl = process.env.DOC_PARSER_URL, parserApiKey = process.env.DOC_PARSER_API_KEY, fetchImpl = fetch, logger = console } = {}) {
+// Builds the PostgreSQL pool from DATABASE_URL, or from the DATABASE_* variables Compose provides.
+// Returns null when no database is configured, so the parser proxy and /health still work.
+export async function createPoolFromEnv(env = process.env) {
+  if (!env.DATABASE_URL && !env.DATABASE_HOST) return null
+  const { default: pg } = await import('pg')
+  const pool = new pg.Pool(env.DATABASE_URL
+    ? { connectionString: env.DATABASE_URL, max: 10 }
+    : {
+      host: env.DATABASE_HOST, port: Number(env.DATABASE_PORT || 5432), database: env.DATABASE_NAME,
+      user: env.DATABASE_USER, password: env.DATABASE_PASSWORD, max: 10,
+    })
+  pool.on('error', (error) => console.error('Idle PostgreSQL client error', { errorName: error.name }))
+  return pool
+}
+
+export function createApiServer({
+  parserUrl = process.env.DOC_PARSER_URL, parserApiKey = process.env.DOC_PARSER_API_KEY, fetchImpl = fetch, logger = console,
+  pool = null, timeZone = process.env.CLINIC_TIMEZONE || 'Asia/Manila', publicAppUrl = process.env.PUBLIC_APP_URL || null, now,
+} = {}) {
+  const clinic = pool ? createClinicService({ pool, timeZone: assertTimeZone(timeZone), publicAppUrl, now }) : null
   return createServer(async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
       return sendJson(response, 200, { status: 'ok', service: 'clinic-api' })
     }
+    if (await handleClinicRequest({ request, response, clinic, logger })) return
     if (request.method !== 'POST' || request.url !== '/api/documents/parse') {
       return sendJson(response, 404, { detail: 'Not found' })
     }
@@ -71,5 +94,7 @@ export function createApiServer({ parserUrl = process.env.DOC_PARSER_URL, parser
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  createApiServer().listen(port, '0.0.0.0', () => console.log(`Clinic API listening on ${port}`))
+  const pool = await createPoolFromEnv()
+  if (process.env.PUBLIC_APP_URL && !/^https?:\/\//.test(process.env.PUBLIC_APP_URL)) console.warn('PUBLIC_APP_URL must start with http:// or https://; checkInUrl will be null.')
+  createApiServer({ pool }).listen(port, '0.0.0.0', () => console.log(`Clinic API listening on ${port}`))
 }
