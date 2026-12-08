@@ -364,3 +364,59 @@ export function nextQueueState(current, patch) {
   if (stage !== current.stage && !STAGE_TRANSITIONS[current.stage].includes(stage)) throw fail(`A ticket in stage ${current.stage} cannot move to ${stage}.`)
   return { status, stage }
 }
+
+// --- Offline chart sync (frontend chartSync.ts) ------------------------------------------------
+
+export const CHART_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+export const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+export const MAX_CHART_VERSION = 2_147_483_647
+export const CHART_PAGE_DEFAULT = 50
+export const CHART_PAGE_MAX = 200
+// A chart upload is a whole chart, including handwriting and extracted document text.
+export const MAX_CHART_BYTES = 2 * 1024 * 1024
+
+export const isChartId = (value) => typeof value === 'string' && CHART_ID_PATTERN.test(value)
+
+// PUT /api/charts/:id. The chart itself is the browser's chart format; only what the server relies on is checked here.
+export function parseChartPush(id, input) {
+  if (!isChartId(id)) throw new ApiError(400, 'invalid_input', 'The chart id must be 1-64 letters, digits, dashes or underscores.', { field: 'id' })
+  const body = requireObject(input)
+  if (!isUuid(body.changeId)) throw new ApiError(400, 'invalid_input', 'changeId must be a UUID.', { field: 'changeId' })
+  if (typeof body.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(body.deviceId)) {
+    throw new ApiError(400, 'invalid_input', 'deviceId must be 8-64 letters, digits, dashes or underscores.', { field: 'deviceId' })
+  }
+  const base = body.baseVersion
+  if (!Number.isInteger(base) || base < 0 || base > MAX_CHART_VERSION) {
+    throw new ApiError(400, 'invalid_input', 'baseVersion must be a whole number of at least 0.', { field: 'baseVersion' })
+  }
+  const chart = body.chart
+  if (!isObject(chart)) throw new ApiError(400, 'invalid_input', 'chart must be an object.', { field: 'chart' })
+  if (chart.id !== id) throw new ApiError(400, 'invalid_input', 'The chart id must match the address.', { field: 'chart' })
+  if (typeof chart.name !== 'string' || !chart.name.trim()) throw new ApiError(400, 'invalid_input', 'The chart needs a patient name.', { field: 'chart' })
+  if (!Array.isArray(chart.records) || !Array.isArray(chart.prescriptions)) {
+    throw new ApiError(400, 'invalid_input', 'The chart needs records and prescriptions lists.', { field: 'chart' })
+  }
+  return { id, changeId: body.changeId.toLowerCase(), deviceId: body.deviceId, baseVersion: base, chart }
+}
+
+// GET /api/charts?since=&limit=. since is the cursor the previous page returned (0 for everything).
+export function parseChartsQuery(query) {
+  const since = query.get('since') ?? '0'
+  const limit = query.get('limit') ?? String(CHART_PAGE_DEFAULT)
+  if (!/^\d{1,15}$/.test(since)) throw new ApiError(400, 'invalid_input', 'since must be a whole number of at least 0.', { field: 'since' })
+  if (!/^\d{1,4}$/.test(limit) || Number(limit) < 1 || Number(limit) > CHART_PAGE_MAX) {
+    throw new ApiError(400, 'invalid_input', `limit must be between 1 and ${CHART_PAGE_MAX}.`, { field: 'limit' })
+  }
+  return { since: Number(since), limit: Number(limit) }
+}
+
+// Whether an upload based on `baseVersion` becomes the next version or is kept as a conflict copy.
+// current: the stored version (0 when the cloud has no such chart). otherDeviceWroteSince: whether a device other than the
+// uploader created any version after baseVersion. A device never conflicts with itself, so a retry after a lost reply
+// (the cloud already holds the device's earlier upload) is applied rather than reported as a conflict.
+export function chartPushOutcome({ current, baseVersion, otherDeviceWroteSince }) {
+  if (current === 0) return 'applied'
+  if (baseVersion === current) return 'applied'
+  if (baseVersion < current && !otherDeviceWroteSince) return 'applied'
+  return 'conflict'
+}

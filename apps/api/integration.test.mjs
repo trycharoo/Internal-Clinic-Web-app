@@ -532,3 +532,151 @@ describe('queue', () => {
     assert.equal((await patch('not-a-uuid', { status: 'called' })).status, 404)
   })
 })
+
+describe('offline chart sync', () => {
+  const deviceA = `device-a-${unique}`
+  const deviceB = `device-b-${unique}`
+  let chartCounter = 0
+  const chartId = () => `it-${unique}-${++chartCounter}`
+  const chart = (id, overrides = {}) => ({ id, name: `Synthetic chart ${unique}`, records: [], prescriptions: [], notes: '', ...overrides })
+  const push = (id, { device = deviceA, baseVersion = 0, changeId = crypto.randomUUID(), body = chart(id) } = {}) =>
+    call('PUT', `/api/charts/${id}`, { changeId, deviceId: device, baseVersion, chart: body })
+  // Every chart written after `since`, following the cursor until the last page.
+  async function pullAll(since) {
+    const charts = []
+    let cursor = since
+    for (;;) {
+      const page = await call('GET', `/api/charts?since=${cursor}&limit=200`)
+      assert.equal(page.status, 200)
+      charts.push(...page.body.charts)
+      cursor = page.body.cursor
+      if (!page.body.more) return { charts, cursor }
+    }
+  }
+  const startCursor = async () => (await pullAll(0)).cursor
+
+  it('stores a new chart as version 1 and returns it to other devices after their cursor', async () => {
+    const since = await startCursor()
+    const id = chartId()
+    const created = await push(id, { body: chart(id, { notes: 'Written offline' }) })
+    assert.deepEqual([created.status, created.body], [200, { outcome: 'applied', version: 1 }])
+    const { charts, cursor } = await pullAll(since)
+    const pulled = charts.find((item) => item.id === id)
+    assert.equal(pulled.version, 1)
+    assert.equal(pulled.chart.notes, 'Written offline')
+    assert.ok(cursor > since)
+    // Nothing new after the returned cursor.
+    assert.equal((await pullAll(cursor)).charts.some((item) => item.id === id), false)
+  })
+
+  it('applies an edit on the current version as the next version, and the pull shows only the newest', async () => {
+    const id = chartId()
+    await push(id)
+    const since = await startCursor()
+    const edited = await push(id, { baseVersion: 1, body: chart(id, { notes: 'Second visit' }) })
+    assert.deepEqual(edited.body, { outcome: 'applied', version: 2 })
+    const pulled = (await pullAll(since)).charts.filter((item) => item.id === id)
+    assert.equal(pulled.length, 1)
+    assert.deepEqual([pulled[0].version, pulled[0].chart.notes], [2, 'Second visit'])
+  })
+
+  it('answers a retried upload with its original outcome and never stores it twice', async () => {
+    const id = chartId()
+    const changeId = crypto.randomUUID()
+    const first = await push(id, { changeId })
+    const retry = await push(id, { changeId })
+    assert.deepEqual([first.body, retry.body], [{ outcome: 'applied', version: 1 }, { outcome: 'applied', version: 1 }])
+    const next = await push(id, { baseVersion: 1 })
+    assert.equal(next.body.version, 2)
+  })
+
+  it('applies a device’s upload based on its own earlier version when the reply to that upload was lost', async () => {
+    const id = chartId()
+    await push(id)
+    // The device sent version 2 but never saw the reply, so it still believes the chart is at version 1.
+    await push(id, { baseVersion: 1, body: chart(id, { notes: 'Lost reply' }) })
+    const again = await push(id, { baseVersion: 1, body: chart(id, { notes: 'Lost reply, then more' }) })
+    assert.deepEqual(again.body, { outcome: 'applied', version: 3 })
+  })
+
+  it('refuses an upload that did not see another device’s newer version, keeps both, and lets the device continue from the newer one', async () => {
+    const id = chartId()
+    await push(id, { device: deviceA, body: chart(id, { notes: 'Original' }) })
+    await push(id, { device: deviceB, baseVersion: 1, body: chart(id, { notes: 'Edited on the tablet' }) })
+    const stale = await push(id, { device: deviceA, baseVersion: 1, body: chart(id, { notes: 'Edited offline on the laptop' }) })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.code, 'chart_conflict')
+    assert.equal(stale.body.serverVersion, 2)
+    assert.equal(stale.body.serverChart.notes, 'Edited on the tablet')
+    // The cloud version is unchanged by the refused upload.
+    const since = (await pullAll(0)).charts.find((item) => item.id === id)
+    assert.deepEqual([since.version, since.chart.notes], [2, 'Edited on the tablet'])
+    // Keeping the laptop's copy: upload it again on top of the version the conflict reported.
+    const kept = await push(id, { device: deviceA, baseVersion: 2, body: chart(id, { notes: 'Edited offline on the laptop' }) })
+    assert.deepEqual(kept.body, { outcome: 'applied', version: 3 })
+  })
+
+  it('answers a retried conflicting upload with the conflict again and the current cloud chart', async () => {
+    const id = chartId()
+    await push(id, { device: deviceA })
+    await push(id, { device: deviceB, baseVersion: 1 })
+    const changeId = crypto.randomUUID()
+    const first = await push(id, { device: deviceA, baseVersion: 1, changeId })
+    const retry = await push(id, { device: deviceA, baseVersion: 1, changeId })
+    assert.deepEqual([first.status, retry.status], [409, 409])
+    assert.equal(retry.body.serverVersion, 2)
+  })
+
+  it('treats a second device creating a chart id that already exists as a conflict, not an overwrite', async () => {
+    const id = chartId()
+    await push(id, { device: deviceA, body: chart(id, { notes: 'First device' }) })
+    const second = await push(id, { device: deviceB, baseVersion: 0, body: chart(id, { notes: 'Second device' }) })
+    assert.equal(second.status, 409)
+    assert.equal(second.body.serverChart.notes, 'First device')
+  })
+
+  it('gives distinct, consecutive versions to simultaneous uploads from one device', async () => {
+    const id = chartId()
+    await push(id)
+    const results = await Promise.all(Array.from({ length: 5 }, (_, index) => push(id, { baseVersion: 1, body: chart(id, { notes: `Edit ${index}` }) })))
+    assert.deepEqual(results.map((result) => result.status), [200, 200, 200, 200, 200])
+    assert.deepEqual(results.map((result) => result.body.version).sort(), [2, 3, 4, 5, 6])
+  })
+
+  it('pages through charts with a cursor without skipping or repeating any', async () => {
+    const since = await startCursor()
+    const ids = [chartId(), chartId(), chartId()]
+    for (const id of ids) await push(id)
+    const first = await call('GET', `/api/charts?since=${since}&limit=2`)
+    assert.deepEqual([first.body.charts.length, first.body.more], [2, true])
+    const second = await call('GET', `/api/charts?since=${first.body.cursor}&limit=2`)
+    const seen = [...first.body.charts, ...second.body.charts].map((item) => item.id).filter((id) => ids.includes(id))
+    assert.deepEqual(seen, ids)
+  })
+
+  it('rejects invalid uploads with 400 and stores nothing', async () => {
+    const id = chartId()
+    assert.equal((await call('PUT', `/api/charts/${id}`, { changeId: 'nope', deviceId: deviceA, baseVersion: 0, chart: chart(id) })).body.field, 'changeId')
+    assert.equal((await call('PUT', `/api/charts/${id}`, { changeId: crypto.randomUUID(), deviceId: 'x', baseVersion: 0, chart: chart(id) })).body.field, 'deviceId')
+    assert.equal((await call('PUT', `/api/charts/${id}`, { changeId: crypto.randomUUID(), deviceId: deviceA, baseVersion: -1, chart: chart(id) })).body.field, 'baseVersion')
+    assert.equal((await push(id, { body: chart('someone-else') })).body.field, 'chart')
+    assert.equal((await call('PUT', '/api/charts/bad%20id', { changeId: crypto.randomUUID(), deviceId: deviceA, baseVersion: 0, chart: chart('bad id') })).body.field, 'id')
+    assert.equal((await call('GET', '/api/charts?since=-4')).status, 400)
+    assert.equal((await pullAll(0)).charts.some((item) => item.id === id), false)
+  })
+
+  it('refuses a change id reused for another chart', async () => {
+    const changeId = crypto.randomUUID()
+    await push(chartId(), { changeId })
+    const reused = await push(chartId(), { changeId })
+    assert.deepEqual([reused.status, reused.body.code], [409, 'change_id_reused'])
+  })
+
+  it('accepts a chart larger than the usual 64 KiB body limit, such as handwriting, and refuses one over 2 MiB', async () => {
+    const id = chartId()
+    const large = await push(id, { body: chart(id, { notes: 'x'.repeat(200_000) }) })
+    assert.deepEqual(large.body, { outcome: 'applied', version: 1 })
+    const huge = await push(id, { baseVersion: 1, body: chart(id, { notes: 'x'.repeat(2_200_000) }) })
+    assert.equal(huge.status, 413)
+  })
+})

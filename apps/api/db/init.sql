@@ -249,3 +249,52 @@ CREATE UNIQUE INDEX queue_entries_one_called_idx ON queue_entries (clinic_date) 
 CREATE INDEX queue_entries_date_order_idx ON queue_entries (clinic_date, seq);
 CREATE INDEX queue_entries_patient_idx ON queue_entries (patient_id);
 CREATE INDEX patients_date_of_birth_idx ON patients (date_of_birth);
+
+-- ---------------------------------------------------------------------------
+-- Offline chart sync (demo slice). Each device keeps its charts locally and uploads
+-- whole-chart versions when it is online. Synthetic data only: there is no
+-- authentication, and a device id is a random label, not an identity.
+-- ---------------------------------------------------------------------------
+
+-- Orders chart writes for GET /api/charts?since=. Writes are serialized by an advisory
+-- lock in the API, so a reader that has seen sequence N never misses a later write below N.
+CREATE SEQUENCE chart_seq;
+
+-- The current version of each chart. id is the chart id the device created (for example p-1001).
+CREATE TABLE charts (
+    id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    data JSONB NOT NULL,
+    seq BIGINT NOT NULL UNIQUE DEFAULT nextval('chart_seq'),
+    updated_by_device TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT charts_valid_id CHECK (id ~ '^[A-Za-z0-9_-]{1,64}$'),
+    CONSTRAINT charts_positive_version CHECK (version >= 1),
+    CONSTRAINT charts_data_is_object CHECK (jsonb_typeof(data) = 'object'),
+    CONSTRAINT charts_data_matches_id CHECK (data->>'id' = id),
+    CONSTRAINT charts_valid_device CHECK (updated_by_device ~ '^[A-Za-z0-9_-]{8,64}$')
+);
+
+-- Every upload, kept whole: the versions that were applied and the copies that were refused
+-- as conflicts, so no device's version of a chart is ever lost. change_id makes retries idempotent.
+CREATE TABLE chart_changes (
+    change_id UUID PRIMARY KEY,
+    chart_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    base_version INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    version INTEGER,
+    data JSONB NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT chart_changes_valid_chart_id CHECK (chart_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+    CONSTRAINT chart_changes_valid_device CHECK (device_id ~ '^[A-Za-z0-9_-]{8,64}$'),
+    CONSTRAINT chart_changes_non_negative_base CHECK (base_version >= 0),
+    CONSTRAINT chart_changes_valid_outcome CHECK (outcome IN ('applied', 'conflict')),
+    CONSTRAINT chart_changes_version_iff_applied CHECK ((outcome = 'applied') = (version IS NOT NULL)),
+    CONSTRAINT chart_changes_positive_version CHECK (version IS NULL OR version >= 1),
+    CONSTRAINT chart_changes_data_matches_chart CHECK (jsonb_typeof(data) = 'object' AND data->>'id' = chart_id),
+    CONSTRAINT chart_changes_one_change_per_version UNIQUE (chart_id, version)
+);
+
+CREATE INDEX chart_changes_chart_idx ON chart_changes (chart_id, received_at);

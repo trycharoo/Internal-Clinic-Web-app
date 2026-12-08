@@ -402,6 +402,73 @@ SELECT pg_temp.assert_true(
     (SELECT a < b AND 'PT-' || lpad(a::TEXT, 5, '0') ~ '^PT-\d{5}$' FROM (SELECT nextval('patient_number_seq') AS a, nextval('patient_number_seq') AS b) AS numbers),
     'patient numbers come from an increasing five-digit sequence');
 
+-- Offline chart sync
+INSERT INTO charts (id, version, data, updated_by_device)
+VALUES ('reg-chart-1', 1, '{"id": "reg-chart-1", "name": "Example Chart"}', 'device-regression-a');
+SELECT pg_temp.assert_true(
+    (SELECT seq > 0 AND created_at IS NOT NULL FROM charts WHERE id = 'reg-chart-1'),
+    'a chart gets a write sequence when stored');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('reg-chart-1', 1, '{"id": "reg-chart-1"}', 'device-regression-a')
+$sql$, '23505', 'a chart id is stored once');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('bad id!', 1, '{"id": "bad id!"}', 'device-regression-a')
+$sql$, '23514', 'chart ids are limited to letters, digits, dashes and underscores');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('reg-chart-2', 0, '{"id": "reg-chart-2"}', 'device-regression-a')
+$sql$, '23514', 'chart versions start at one');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('reg-chart-2', 1, '[]', 'device-regression-a')
+$sql$, '23514', 'chart data must be a JSON object');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('reg-chart-2', 1, '{"id": "reg-chart-3"}', 'device-regression-a')
+$sql$, '23514', 'chart data must carry the chart id');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO charts (id, version, data, updated_by_device) VALUES ('reg-chart-2', 1, '{"id": "reg-chart-2"}', 'short')
+$sql$, '23514', 'chart device labels must be at least eight safe characters');
+UPDATE charts SET version = 2, data = '{"id": "reg-chart-1", "name": "Edited"}', seq = nextval('chart_seq') WHERE id = 'reg-chart-1';
+INSERT INTO charts (id, version, data, updated_by_device)
+VALUES ('reg-chart-2', 1, '{"id": "reg-chart-2", "name": "Second"}', 'device-regression-b');
+SELECT pg_temp.assert_true(
+    (SELECT (SELECT seq FROM charts WHERE id = 'reg-chart-2') > (SELECT seq FROM charts WHERE id = 'reg-chart-1')),
+    'a later chart write gets a later sequence');
+
+INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data) VALUES
+    ('80000000-0000-0000-0000-000000000001', 'reg-chart-1', 'device-regression-a', 0, 'applied', 1, '{"id": "reg-chart-1", "name": "Example Chart"}'),
+    ('80000000-0000-0000-0000-000000000002', 'reg-chart-1', 'device-regression-b', 0, 'conflict', NULL, '{"id": "reg-chart-1", "name": "Other device"}'),
+    ('80000000-0000-0000-0000-000000000003', 'reg-chart-1', 'device-regression-b', 0, 'conflict', NULL, '{"id": "reg-chart-1", "name": "Other device again"}');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) = 2 FROM chart_changes WHERE chart_id = 'reg-chart-1' AND outcome = 'conflict'),
+    'refused conflict copies are all kept');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000001', 'reg-chart-1', 'device-regression-a', 1, 'applied', 2, '{"id": "reg-chart-1"}')
+$sql$, '23505', 'a change id is recorded once');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000004', 'reg-chart-1', 'device-regression-b', 0, 'applied', 1, '{"id": "reg-chart-1"}')
+$sql$, '23505', 'two applied changes cannot both create the same chart version');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000005', 'reg-chart-1', 'device-regression-a', 1, 'applied', NULL, '{"id": "reg-chart-1"}')
+$sql$, '23514', 'an applied change records the version it created');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000006', 'reg-chart-1', 'device-regression-a', 1, 'conflict', 2, '{"id": "reg-chart-1"}')
+$sql$, '23514', 'a conflict copy does not claim a chart version');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000007', 'reg-chart-1', 'device-regression-a', 1, 'merged', NULL, '{"id": "reg-chart-1"}')
+$sql$, '23514', 'unsupported change outcomes are rejected');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000008', 'reg-chart-1', 'device-regression-a', -1, 'conflict', NULL, '{"id": "reg-chart-1"}')
+$sql$, '23514', 'a change cannot be based on a negative version');
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+    VALUES ('80000000-0000-0000-0000-000000000009', 'reg-chart-1', 'device-regression-a', 1, 'conflict', NULL, '{"id": "reg-chart-2"}')
+$sql$, '23514', 'a change must carry the chart it belongs to');
+
 SELECT name AS passed FROM regression_results ORDER BY name;
 SELECT count(*) AS passed_database_checks FROM regression_results;
 ROLLBACK;
