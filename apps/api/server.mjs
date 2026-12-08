@@ -5,6 +5,33 @@ import { assertTimeZone } from './lib/rules.mjs'
 
 const port = Number(process.env.PORT || 3000)
 const maxProxyBodyBytes = 26 * 1024 * 1024
+// The parser can run on a host that pauses when idle (an instabox sandbox). While it resumes, the host answers 502/503/504;
+// the doc-parser itself never does. Keep retrying for this long so the doctor sees a slow parse rather than an error.
+const parserWakeWaitMs = 60_000
+const wakingStatuses = new Set([502, 503, 504])
+const defaultWakeRetryMs = 2_000
+const maxWakeRetryMs = 5_000
+
+function wakeRetryDelayMs(retryAfter) {
+  const seconds = Number(retryAfter)
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, maxWakeRetryMs) : defaultWakeRetryMs
+}
+
+// A free instabox sandbox refuses every wake during a cooldown after its run-time limit: 409 machine_cooldown.
+// Returns the minutes to wait (null when unknown), or undefined when the response is not a cooldown.
+function cooldownMinutes(upstream, payload) {
+  if (upstream.status !== 409 || !payload.includes('machine_cooldown')) return undefined
+  let seconds = Number(upstream.headers.get('retry-after'))
+  if (!(seconds > 0)) {
+    try {
+      const body = JSON.parse(payload)
+      seconds = Number(body?.retryAfterSeconds ?? body?.error?.retryAfterSeconds)
+    } catch { /* not JSON: the wait is unknown */ }
+  }
+  return seconds > 0 ? Math.ceil(seconds / 60) : null
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function sendJson(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -29,6 +56,7 @@ export async function createPoolFromEnv(env = process.env) {
 export function createApiServer({
   parserUrl = process.env.DOC_PARSER_URL, parserApiKey = process.env.DOC_PARSER_API_KEY, fetchImpl = fetch, logger = console,
   pool = null, timeZone = process.env.CLINIC_TIMEZONE || 'Asia/Manila', publicAppUrl = process.env.PUBLIC_APP_URL || null, now,
+  wakeWaitMs = parserWakeWaitMs, sleep = wait, clock = Date.now,
 } = {}) {
   const clinic = pool ? createClinicService({ pool, timeZone: assertTimeZone(timeZone), publicAppUrl, now }) : null
   return createServer(async (request, response) => {
@@ -65,16 +93,37 @@ export function createApiServer({
     if (tooLarge) return sendJson(response, 413, { detail: 'Upload exceeds proxy limit' })
 
     try {
-      const upstream = await fetchImpl(`${parserUrl.replace(/\/$/, '')}/parse`, {
+      const body = Buffer.concat(chunks)
+      const forward = () => fetchImpl(`${parserUrl.replace(/\/$/, '')}/parse`, {
         method: 'POST',
         headers: {
           'content-type': request.headers['content-type'] || 'application/octet-stream',
           'x-api-key': parserApiKey,
         },
-        body: Buffer.concat(chunks),
+        body,
         signal: AbortSignal.timeout(120_000),
       })
-      const payload = await upstream.text()
+      const deadline = clock() + wakeWaitMs
+      let upstream = await forward()
+      let payload = await upstream.text()
+      while (wakingStatuses.has(upstream.status)) {
+        const delay = wakeRetryDelayMs(upstream.headers.get('retry-after'))
+        if (clock() + delay > deadline || response.destroyed) break
+        await sleep(delay)
+        if (response.destroyed) return
+        upstream = await forward()
+        payload = await upstream.text()
+      }
+      if (wakingStatuses.has(upstream.status)) {
+        logger.error('Document parser did not become available', { status: upstream.status })
+        return sendJson(response, 503, { detail: 'The document reader is not available right now. Please try again in a moment.' })
+      }
+      const minutes = cooldownMinutes(upstream, payload)
+      if (minutes !== undefined) {
+        logger.error('Document parser host is in a cooldown', { minutes })
+        const when = minutes ? `in about ${minutes} minute${minutes === 1 ? '' : 's'}` : 'in a few minutes'
+        return sendJson(response, 503, { detail: `The document reader is resting. Please try again ${when}.` })
+      }
       response.writeHead(upstream.status, {
         'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
       })

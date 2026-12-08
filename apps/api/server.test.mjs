@@ -118,6 +118,99 @@ describe('document parser proxy', () => {
     assert.equal(called, false)
   })
 
+  // A fake clock: each sleep moves time forward instead of waiting.
+  function fakeTime() {
+    let now = 0
+    const sleeps = []
+    return { clock: () => now, sleep: async (ms) => { sleeps.push(ms); now += ms }, sleeps }
+  }
+
+  function scripted(...responses) {
+    const bodies = []
+    const fetchImpl = async (_url, init) => {
+      bodies.push(Buffer.from(init.body).toString())
+      const next = responses.shift()
+      if (!next) assert.fail('Unexpected extra parser call')
+      return next()
+    }
+    return { fetchImpl, bodies }
+  }
+
+  const waking = (retryAfter) => () => new Response('Sandbox is waking up', { status: 503, headers: retryAfter ? { 'retry-after': retryAfter } : {} })
+  const parsed = () => new Response(JSON.stringify({ filename: 'scan.pdf', text: 'review me' }), { status: 200, headers: { 'content-type': 'application/json' } })
+
+  async function upload(base) {
+    return fetch(`${base}/api/documents/parse`, { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: 'synthetic pdf bytes' })
+  }
+
+  it('waits while a paused parser host wakes and returns the parse result', async () => {
+    const time = fakeTime()
+    const { fetchImpl, bodies } = scripted(waking('1'), () => new Response('Bad gateway', { status: 502 }), waking(), parsed)
+    const base = await start({ parserUrl: 'https://parser.example', parserApiKey: 'secret', fetchImpl, ...time })
+    const response = await upload(base)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { filename: 'scan.pdf', text: 'review me' })
+    // Retry-After is honoured; without one the proxy waits two seconds.
+    assert.deepEqual(time.sleeps, [1000, 2000, 2000])
+    assert.deepEqual(bodies, Array(4).fill('synthetic pdf bytes'))
+  })
+
+  it('caps a long Retry-After so a waking host is checked again within five seconds', async () => {
+    const time = fakeTime()
+    const { fetchImpl } = scripted(waking('120'), parsed)
+    const base = await start({ parserUrl: 'https://parser.example', parserApiKey: 'secret', fetchImpl, ...time })
+    assert.equal((await upload(base)).status, 200)
+    assert.deepEqual(time.sleeps, [5000])
+  })
+
+  it('gives up with a friendly message when the host stays unavailable past the wait limit', async () => {
+    const time = fakeTime()
+    const logged = []
+    let calls = 0
+    const fetchImpl = async () => { calls += 1; return new Response('<html>Sandbox offline</html>', { status: 503 }) }
+    const base = await start({
+      parserUrl: 'https://parser.example', parserApiKey: 'secret', fetchImpl, ...time, wakeWaitMs: 10_000,
+      logger: { error: (...args) => logged.push(args) },
+    })
+    const response = await upload(base)
+    assert.equal(response.status, 503)
+    assert.deepEqual(await response.json(), { detail: 'The document reader is not available right now. Please try again in a moment.' })
+    // 2s apart within 10s: the first call plus five retries, and never a wait past the limit.
+    assert.equal(calls, 6)
+    assert.equal(time.clock(), 10_000)
+    assert.deepEqual(logged, [['Document parser did not become available', { status: 503 }]])
+  })
+
+  it('reports a host cooldown with the wait time instead of retrying', async () => {
+    for (const [headers, body, detail] of [
+      [{ 'retry-after': '400' }, { error: { code: 'machine_cooldown' } }, 'The document reader is resting. Please try again in about 7 minutes.'],
+      [{}, { error: { code: 'machine_cooldown', retryAfterSeconds: 60 } }, 'The document reader is resting. Please try again in about 1 minute.'],
+      [{}, { error: { code: 'machine_cooldown' } }, 'The document reader is resting. Please try again in a few minutes.'],
+    ]) {
+      const time = fakeTime()
+      const { fetchImpl } = scripted(() => new Response(JSON.stringify(body), { status: 409, headers }))
+      const base = await start({ parserUrl: 'https://parser.example', parserApiKey: 'secret', fetchImpl, ...time, logger: { error() {} } })
+      const response = await upload(base)
+      assert.equal(response.status, 503)
+      assert.deepEqual(await response.json(), { detail })
+      assert.deepEqual(time.sleeps, [])
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+
+  it('does not retry parser answers such as an invalid API key or an unrelated conflict', async () => {
+    for (const [status, detail] of [[401, 'Invalid or missing API key'], [409, 'Something else']]) {
+      const time = fakeTime()
+      const { fetchImpl } = scripted(() => new Response(JSON.stringify({ detail }), { status, headers: { 'content-type': 'application/json' } }))
+      const base = await start({ parserUrl: 'https://parser.example', parserApiKey: 'secret', fetchImpl, ...time })
+      const response = await upload(base)
+      assert.equal(response.status, status)
+      assert.deepEqual(await response.json(), { detail })
+      assert.deepEqual(time.sleeps, [])
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+
   it('forwards upstream non-200 status codes and payloads verbatim', async () => {
     for (const [status, detail] of [[415, 'Unsupported file type'], [422, 'Unable to parse document']]) {
       const fetchImpl = async () => new Response(JSON.stringify({ detail }), {
