@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('sign-in forms and hero stay responsive on mobile without horizontal overflow', async ({ page }) => {
-  const heroImage = page.locator('.login-hero-image')
+  const heroImage = page.locator('.login-hero-main')
   await expect.poll(() => heroImage.evaluate((image) => {
     const photo = image as unknown as { complete: boolean; naturalWidth: number }
     return photo.complete && photo.naturalWidth > 0

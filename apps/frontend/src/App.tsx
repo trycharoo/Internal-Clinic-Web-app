@@ -126,7 +126,6 @@ function App() {
   // The ticket the signed-in patient received on this device today, so their number stays on the patient view after they
   // leave the check-in page. Held in memory only: logging in again or refreshing forgets it.
   const [patientTicket, setPatientTicket] = useState<{ date: string; receipt: CheckInReceipt } | null>(null)
-  const [loginCover, setLoginCover] = useState<string | null>(null)
   const [triageEntryId, setTriageEntryId] = useState<string | null>(null)
   const [consultEntryId, setConsultEntryId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -137,8 +136,6 @@ function App() {
   // Bumped after a booking so the calendar reloads at once rather than on its next poll.
   const [revision, setRevision] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => () => { if (loginCover) URL.revokeObjectURL(loginCover) }, [loginCover])
 
   useEffect(() => {
     if (!new URLSearchParams(window.location.search).get('queue')) window.history.replaceState({}, '', '/login')
@@ -545,7 +542,7 @@ function App() {
 
   return (
     <>
-    {!demoOpen && <LoginPage coverImage={loginCover} onCoverChange={setLoginCover} onDemoLogin={openDemo} onExploreDemo={() => openDemo('Doctor')} />}
+    {!demoOpen && <LoginPage onDemoLogin={openDemo} onExploreDemo={() => openDemo('Doctor')} />}
     {demoOpen && demoRole === 'Patient' && <PatientDemoPage
       onSignOut={() => showLogin()}
       onCheckIn={openQueueCheckIn}

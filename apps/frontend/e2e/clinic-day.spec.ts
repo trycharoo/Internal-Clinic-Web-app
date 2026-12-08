@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { checkInAsPatient, currentCheckInLink, expect, navigate, openChart, routeClinic, savedChart, savedPatientCount, savedQueueEntries, signInAs, test, type Page } from './support'
 
 test.beforeEach(async ({ page }) => {
@@ -337,13 +336,14 @@ test('SRS 10: role sign-in validation, distinct demo routes, direct-URL guards, 
   await expect(page).toHaveURL(/\/login$/)
 })
 
-test('wide desktop sign-in layout and local cover preview work without leaking to storage', async ({ page }) => {
+test('wide desktop sign-in layout slides through the hero images', async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 })
-  const hero = page.locator('.login-hero-image')
+  const hero = page.locator('.login-hero-main')
   await expect.poll(() => hero.evaluate((image) => {
     const photo = image as unknown as { complete: boolean; naturalWidth: number }
     return photo.complete && photo.naturalWidth > 0
   })).toBe(true)
+  await expect(hero).toHaveAttribute('src', '/images/clinic-hero.jpg')
 
   const form = await page.locator('.login-form').boundingBox()
   const panel = await page.locator('.login-main').boundingBox()
@@ -355,25 +355,12 @@ test('wide desktop sign-in layout and local cover preview work without leaking t
     return browserWindow.document.documentElement.scrollWidth <= browserWindow.innerWidth
   })).toBe(true)
 
-  const originalStorage = await page.evaluate(() => JSON.stringify({ ...localStorage }))
-  const chooser = page.waitForEvent('filechooser')
-  await page.getByRole('button', { name: 'Change cover' }).click()
-  await (await chooser).setFiles({
-    name: 'synthetic-clinic-cover.jpg',
-    mimeType: 'image/jpeg',
-    buffer: await readFile(new URL('../public/images/clinic-hero.jpg', import.meta.url)),
-  })
-  await expect(hero).toHaveAttribute('src', /^blob:/)
-  const uploadedSource = await hero.getAttribute('src')
-  await page.getByRole('button', { name: 'Explore demo workspace' }).click()
-  await page.getByRole('button', { name: 'Log in as' }).click()
-  await expect(hero).toHaveAttribute('src', uploadedSource!)
-
-  await page.getByLabel('Choose a cover image').setInputFiles({ name: 'corrupt.png', mimeType: 'image/png', buffer: Buffer.from('invalid') })
-  await expect(page.getByRole('alert')).toContainText(/image|read|load/i)
-  await expect(hero).toHaveAttribute('src', uploadedSource!)
-  expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).toBe(originalStorage)
-
-  await page.getByRole('button', { name: 'Reset cover' }).click()
-  await expect(hero).toHaveAttribute('src', '/images/clinic-hero.jpg')
+  // Wide screens slide through all four images starting from the main clinic image, with dots
+  // under the story text, and there is no cover upload anymore.
+  await expect(page.getByRole('button', { name: 'Change cover' })).toHaveCount(0)
+  await expect(page.locator('.login-hero-dots')).toBeVisible()
+  const opacities = await page.locator('.login-hero-slide').evaluateAll((slides) => slides.map((slide) => getComputedStyle(slide).opacity))
+  expect(opacities).toEqual(['1', '0', '0', '0'])
+  await page.clock.runFor(6_100)
+  await expect(page.locator('.login-hero-slide').nth(1)).toHaveClass(/is-active/)
 })

@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { storageKeys } from './test/fixtures'
 import { createUser, demoAccounts, openChart, renderDemo, savedPatients, savedQueue, seedBaseStorage, seedQueue, signIntoDemo } from './test/helpers'
@@ -47,16 +47,25 @@ describe('demo controls and session preservation', () => {
     expect(savedPatients()[0].prescriptions).toEqual([])
   })
 
-  it('resets this browser’s synthetic charts to the starting set, and leaves bookings and today’s queue on the clinic server', async () => {
+  it('resets this browser’s synthetic charts to the starting set, downloads the charts saved in the cloud again, and leaves bookings and today’s queue on the clinic server', async () => {
     testClinic.handle('PUT', '/api/booking-days', JSON.stringify({ dates: ['2026-11-10'] }))
     seedQueue({ entries: [{ id: 'q-old', number: 'R-001', name: 'Test', phone: '0917', joinedAt: new Date().toISOString(), status: 'waiting' }] })
     const user = createUser()
     renderDemo()
+    // The charts already in this browser upload first; a reset is refused until they have.
+    await screen.findByRole('button', { name: 'Cloud sync: Saved to cloud' })
+    expect(testClinic.state.charts.map((chart) => chart.id).sort()).toEqual(['patient-a', 'patient-b'])
     await user.click(screen.getByRole('button', { name: 'Reset demo' }))
     expect(await screen.findByRole('heading', { name: /Good morning, Maya/ })).toBeInTheDocument()
-    expect(savedPatients()).toHaveLength(5)
-    await user.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: /^Patients/ }))
-    expect(screen.getByText('Paolo Mendoza')).toBeInTheDocument()
+    // The five sample charts, plus the two charts the cloud holds, which download again.
+    await waitFor(() => expect(savedPatients().map((patient) => patient.id).sort()).toEqual(['p-1001', 'p-1002', 'p-1003', 'p-1004', 'p-1005', 'patient-a', 'patient-b']))
+    expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: /^Patients/ })).toHaveTextContent('7')
+    for (const name of ['Paolo Mendoza', 'Alice Santos']) {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search patients' }), { target: { value: name } })
+      expect(within(screen.getByRole('textbox', { name: 'Search patients' }).parentElement!).getByRole('button', { name: new RegExp(name) })).toBeInTheDocument()
+    }
+    // The untouched sample charts are a local starting set: nothing new is uploaded.
+    expect(testClinic.state.charts).toHaveLength(2)
     // The clinic server keeps its shared data: a reset in one browser must not erase another device’s queue or bookings.
     expect(savedQueue().entries).toHaveLength(1)
     expect(testClinic.state.bookingDays).toEqual(['2026-11-10'])
@@ -248,112 +257,72 @@ describe('role-specific sign-in forms and routes', () => {
   })
 })
 
-describe('sign-in cover preview', () => {
-  afterEach(() => {
-    cleanup()
-    vi.unstubAllGlobals()
-  })
-
-  function mockCoverImages() {
-    const pending: HTMLImageElement[] = []
-    const BrowserURL = globalThis.URL
-    let number = 0
-    class PreviewURL extends BrowserURL {
-      static createObjectURL = vi.fn(() => `blob:synthetic-cover-${++number}`)
-      static revokeObjectURL = vi.fn()
-    }
-    vi.stubGlobal('URL', PreviewURL)
-    vi.spyOn(window, 'Image').mockImplementation(function () {
-      const image = document.createElement('img')
-      pending.push(image)
-      return image
-    })
-    return { pending, create: PreviewURL.createObjectURL, revoke: PreviewURL.revokeObjectURL }
+describe('sign-in hero slideshow', () => {
+  function stubMotion({ reduced = false, narrow = true }: { reduced?: boolean; narrow?: boolean } = {}) {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('prefers-reduced-motion') ? reduced : narrow,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
   }
 
-  function hero() {
-    return document.querySelector<HTMLImageElement>('.login-hero-image')!
+  function slides() {
+    return Array.from(document.querySelectorAll<HTMLImageElement>('.login-hero-slide'))
   }
 
-  it('replaces, retains across navigation, revokes on replace/reset/unmount, and preserves typed credentials', async () => {
-    const { pending, revoke } = mockCoverImages()
-    const user = createUser()
-    const view = render(<App />)
-    const storage = { ...localStorage }
+  function activeSlide() {
+    return slides().findIndex((slide) => slide.classList.contains('is-active'))
+  }
 
-    expect(hero()).toHaveAttribute('src', '/images/clinic-hero.jpg')
+  it('starts on the main clinic image, offers no cover upload, and rotates every 6 seconds without pausing on hover', () => {
+    stubMotion()
+    vi.useFakeTimers()
+    render(<App />)
+
+    expect(slides()).toHaveLength(4)
+    expect(slides()[0]).toHaveAttribute('src', '/images/clinic-hero.jpg')
+    expect(slides()[1]).toHaveAttribute('src', '/images/clinic-consultation-tablet.jpg')
+    expect(slides()[2]).toHaveAttribute('src', '/images/clinic-consultation-desk.jpg')
+    expect(slides()[3]).toHaveAttribute('src', '/images/clinic-consultation-interview.jpg')
+    expect(activeSlide()).toBe(0)
+    expect(screen.queryByRole('button', { name: 'Change cover' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reset cover' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Choose a cover image')).not.toBeInTheDocument()
 
-    const chooser = screen.getByLabelText('Choose a cover image')
-    await user.type(screen.getByLabelText('Email address'), 'synthetic@example.test')
-    await user.type(screen.getByLabelText('Password'), 'Synthetic-only-password')
-    await user.upload(chooser, new File([new Uint8Array(5 * 1024 * 1024)], 'boundary.webp', { type: 'image/webp' }))
-    fireEvent.load(pending[0])
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-1')
-    expect(screen.getByRole('status')).toHaveTextContent(/Cover updated/)
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(activeSlide()).toBe(1)
+    expect(screen.getByRole('button', { name: 'Show hero image 2' })).toHaveAttribute('aria-current', 'true')
 
-    await user.click(screen.getByRole('button', { name: 'Patient' }))
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-1')
-    await user.click(screen.getByRole('button', { name: 'Explore demo workspace' }))
-    expect(revoke).not.toHaveBeenCalledWith('blob:synthetic-cover-1')
-    await user.click(screen.getByRole('button', { name: 'Log in as' }))
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-1')
-
-    await user.type(screen.getByLabelText('Email address'), 'synthetic@example.test')
-    await user.type(screen.getByLabelText('Password'), 'Synthetic-only-password')
-    await user.upload(screen.getByLabelText('Choose a cover image'), new File(['replacement photo'], 'replacement.png', { type: 'image/png' }))
-    fireEvent.load(pending[1])
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-2')
-    expect(revoke).toHaveBeenCalledWith('blob:synthetic-cover-1')
-
-    await user.click(screen.getByRole('button', { name: 'Reset cover' }))
-    expect(hero()).toHaveAttribute('src', '/images/clinic-hero.jpg')
-    expect(revoke).toHaveBeenCalledWith('blob:synthetic-cover-2')
-    expect(screen.getByLabelText('Email address')).toHaveValue('synthetic@example.test')
-    expect(screen.getByLabelText('Password')).toHaveValue('Synthetic-only-password')
-    expect({ ...localStorage }).toEqual(storage)
-    expect(sessionStorage.length).toBe(0)
-
-    await user.upload(screen.getByLabelText('Choose a cover image'), new File(['third'], 'third.jpg', { type: 'image/jpeg' }))
-    fireEvent.load(pending[2])
-    view.unmount()
-    expect(revoke).toHaveBeenCalledWith('blob:synthetic-cover-3')
-    render(<App />)
-    expect(hero()).toHaveAttribute('src', '/images/clinic-hero.jpg')
+    fireEvent.click(screen.getByRole('button', { name: 'Show hero image 4' }))
+    expect(activeSlide()).toBe(3)
+    // Selecting a dot restarts that slide's 6 seconds; rotation then keeps sliding (no pause).
+    act(() => { vi.advanceTimersByTime(5999) })
+    expect(activeSlide()).toBe(3)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(activeSlide()).toBe(0)
   })
 
-  it('rejects unsupported, oversized, corrupt, stale-decoded, and cancelled cover selections safely', async () => {
-    const { pending, create, revoke } = mockCoverImages()
-    const user = createUser({ applyAccept: false })
+  it('does not rotate when the user prefers reduced motion', () => {
+    stubMotion({ reduced: true })
+    vi.useFakeTimers()
     render(<App />)
-    const chooser = screen.getByLabelText('Choose a cover image')
 
-    for (const file of [
-      new File(['text'], 'cover.txt', { type: 'text/plain' }),
-      new File(['<svg />'], 'cover.svg', { type: 'image/svg+xml' }),
-      new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.jpg', { type: 'image/jpeg' }),
-    ]) {
-      await user.upload(chooser, file)
-      expect(screen.getByRole('alert')).toHaveTextContent(/image|PNG|JPG|JPEG|5 MB|5MB/i)
-      expect(hero()).toHaveAttribute('src', '/images/clinic-hero.jpg')
-      expect(create).not.toHaveBeenCalled()
-    }
+    expect(activeSlide()).toBe(0)
+    act(() => { vi.advanceTimersByTime(18000) })
+    expect(activeSlide()).toBe(0)
+  })
 
-    await user.upload(chooser, new File(['first'], 'first.jpg', { type: 'image/jpeg' }))
-    await user.upload(chooser, new File(['second'], 'second.jpg', { type: 'image/jpeg' }))
-    fireEvent.load(pending[1])
-    fireEvent.load(pending[0])
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-2')
-    expect(revoke).toHaveBeenCalledWith('blob:synthetic-cover-1')
+  it('rotates on wide screens too, starting from the main clinic image', () => {
+    stubMotion({ narrow: false })
+    vi.useFakeTimers()
+    render(<App />)
 
-    await user.upload(chooser, new File(['corrupt'], 'corrupt.png', { type: 'image/png' }))
-    fireEvent.error(pending[2])
-    expect(screen.getByRole('alert')).toHaveTextContent(/image|read|load/i)
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-2')
-    expect(revoke).toHaveBeenCalledWith('blob:synthetic-cover-3')
-
-    fireEvent.change(chooser, { target: { files: [] } })
-    expect(create).toHaveBeenCalledTimes(3)
-    expect(hero()).toHaveAttribute('src', 'blob:synthetic-cover-2')
+    expect(slides()[0]).toHaveClass('login-hero-main')
+    expect(activeSlide()).toBe(0)
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(activeSlide()).toBe(1)
   })
 })
