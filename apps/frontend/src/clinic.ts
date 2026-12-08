@@ -41,17 +41,20 @@ export type Prescription = {
   notes: string
   encounterId?: string
 }
+// An appointment as the clinic API returns it. Patient identity is the server's: the UUID and the patient number the
+// server issued. Charts stay in this browser, so the calendar shows the name and number from the booking itself.
 export type Appointment = {
   id: string
   patientId: string
+  patientName: string
+  patientNumber: string
   date: string
   time: string
   duration: number
   reason: string
-  status: 'scheduled' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled'
+  status: 'scheduled' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled' | 'no_show'
   clinician: string
-  // Booked by the patient online, or entered by staff. Absent on older bookings, which count as staff bookings.
-  source?: 'staff' | 'online'
+  source: 'staff' | 'online'
 }
 // Urgent: staff-flagged emergency, seen before everyone. Priority: seniors and pediatric patients. Regular: adults.
 // Priority and regular are chosen from the date of birth at check-in. Urgent is only ever set by staff.

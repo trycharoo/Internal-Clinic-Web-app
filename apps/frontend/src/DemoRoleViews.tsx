@@ -1,9 +1,15 @@
 import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, HeartHandshake, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { ApiError, listAppointments, type ServerAppointment } from './api'
+import { usePolledResource } from './serverState'
+import { ServerErrorBanner, ServerLoading } from './ServerStatus'
 import { dateKey, isDateKey, type Appointment, type Patient, type QueueSession } from './clinic'
 import { addDays, canRecordTriage, dayAvailability, formatTime, isAwaitingDoctor, ONLINE_BOOKING_DAYS, ONLINE_VISIT_MINUTES, REASON_MAX_LENGTH, type IntakeStatus, type SlotStatus } from './workflow'
 import './patient-booking.css'
 import './demo-role-views.css'
+
+// Sections that depend on the clinic server show a loading note, a banner with a retry, or their data. Never stale data.
+type ViewState = 'loading' | 'error' | 'ready'
 
 function DemoHeader({ role, onSignOut }: { role: string; onSignOut: () => void }) {
   return <header className="role-demo-header">
@@ -13,19 +19,24 @@ function DemoHeader({ role, onSignOut }: { role: string; onSignOut: () => void }
 }
 
 function DemoFooter() {
-  return <footer className="role-demo-footer"><span>Northstar Clinic · Synthetic demo data</span><span>Preview only · Data stays in this browser</span></footer>
+  return <footer className="role-demo-footer"><span>Northstar Clinic · Synthetic demo data</span><span>Bookings and today’s queue are shared through the clinic server</span></footer>
 }
 
-export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, queueSummary, patientId, appointments, acceptingDates, onBookOnline }: {
+export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeState, intakeError, onRetryIntake, queueSummary, patientName, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
   onSignOut: () => void
   onCheckIn: () => void
   queueAvailable: boolean
+  intakeState: ViewState
+  intakeError: ApiError | null
+  onRetryIntake: () => void
   // Today's line as any patient may see it: the current number and how many are waiting. No names.
   queueSummary: { serving: string | null; waiting: number } | null
-  patientId: string
-  appointments: Appointment[]
-  acceptingDates: string[]
-  onBookOnline: (values: { date: string; time: string; reason: string }) => { error: string; reference?: string }
+  patientName: string
+  acceptingDates: string[] | undefined
+  daysState: ViewState
+  daysError: ApiError | null
+  onRetryDays: () => void
+  onBookOnline: (values: { date: string; time: string; reason: string }) => Promise<{ error: string; reference?: string }>
 }) {
   return <div className="role-demo-shell">
     <DemoHeader role="Patient" onSignOut={onSignOut} />
@@ -43,14 +54,16 @@ export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, queueSum
         <div className="role-demo-kicker">BEFORE YOUR CONSULTATION</div>
         <h2 id="patient-demo-checkin-heading">Start with a warm welcome.</h2>
         <p>Complete today’s registration, then let reception know you have arrived. The clinic team will help you with the next step.</p>
-        <div className={`role-demo-intake-status ${queueAvailable ? 'is-open' : ''}`}><span />{queueAvailable ? 'Today’s check-in is open' : 'Patient check-in is not open'}</div>
+        {intakeError && <ServerErrorBanner error={intakeError} what="Today’s check-in" onRetry={onRetryIntake} />}
+        {!intakeError && intakeState === 'ready' && <div className={`role-demo-intake-status ${queueAvailable ? 'is-open' : ''}`}><span />{queueAvailable ? 'Today’s check-in is open' : 'Patient check-in is not open'}</div>}
+        {!intakeError && intakeState === 'loading' && <ServerLoading what="today’s check-in" />}
         {queueSummary && <p className="role-demo-queue-summary" aria-label="Today’s queue">Now serving: <strong>{queueSummary.serving ?? 'No one yet'}</strong> · {queueSummary.waiting} waiting. Seniors and pediatric patients are seen first.</p>}
-        {!queueAvailable && <p className="role-demo-checkin-guidance">The doctor opens each day’s intake. Please ask reception when check-in becomes available.</p>}
+        {intakeState === 'ready' && !queueAvailable && <p className="role-demo-checkin-guidance">The doctor opens each day’s intake. Please ask reception when check-in becomes available.</p>}
         <button type="button" className="role-demo-button role-demo-button-primary role-demo-checkin-button" disabled={!queueAvailable} onClick={onCheckIn}>Open patient check-in<ArrowRight size={17} /></button>
-        <p className="role-demo-small-note">Use synthetic details in this demo. Check-in works in this browser only.</p>
+        <p className="role-demo-small-note">Use synthetic details in this demo. Your check-in is sent to the clinic server.</p>
       </section>
 
-      <PatientBookingCard patientId={patientId} appointments={appointments} acceptingDates={acceptingDates} onBookOnline={onBookOnline} />
+      <PatientBookingCard patientName={patientName} acceptingDates={acceptingDates} daysState={daysState} daysError={daysError} onRetryDays={onRetryDays} onBookOnline={onBookOnline} />
 
       <section className="role-demo-visit-guide" aria-labelledby="patient-demo-guide-heading">
         <h2 id="patient-demo-guide-heading">A simple path to your visit</h2>
@@ -73,24 +86,37 @@ function dateTile(value: string) {
 
 const slotLabels: Record<SlotStatus, string> = { open: 'Open', booked: 'Booked', passed: 'Passed', 'not-accepting': 'Not open online' }
 
-// Patients see whether each time is free on a chosen day. Other patients' names and details never appear here.
-function PatientBookingCard({ patientId, appointments, acceptingDates, onBookOnline }: {
-  patientId: string
-  appointments: Appointment[]
-  acceptingDates: string[]
-  onBookOnline: (values: { date: string; time: string; reason: string }) => { error: string; reference?: string }
+function sameName(a: string, b: string) {
+  return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()
+}
+
+// Patients see whether each time is free on a chosen day. The server's booked times show as booked, never with a name.
+function PatientBookingCard({ patientName, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
+  patientName: string
+  acceptingDates: string[] | undefined
+  daysState: ViewState
+  daysError: ApiError | null
+  onRetryDays: () => void
+  onBookOnline: (values: { date: string; time: string; reason: string }) => Promise<{ error: string; reference?: string }>
 }) {
   const now = new Date()
   const today = dateKey(now)
+  const horizon = dateKey(addDays(now, ONLINE_BOOKING_DAYS))
+  const bookings = usePolledResource(() => listAppointments(today, horizon), `patient-bookings:${today}`)
   const [date, setDate] = useState(today)
   const [selectedTime, setSelectedTime] = useState('')
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
   const [confirmation, setConfirmation] = useState('')
-  const accepting = acceptingDates.includes(date)
-  const slots = dayAvailability(date, appointments, { accepting, now })
-  const upcoming = appointments
-    .filter((item) => item.patientId === patientId && item.status !== 'cancelled' && item.date >= today)
+  const [sending, setSending] = useState(false)
+  const accepting = acceptingDates?.includes(date) ?? false
+  const booked: ServerAppointment[] = bookings.data ?? []
+  const bookingsReady = bookings.data !== undefined && bookings.error === null
+  const daysReady = daysState === 'ready'
+  const ready = bookingsReady && daysReady
+  const slots = ready ? dayAvailability(date, booked, { accepting, now }) : []
+  const upcoming = booked
+    .filter((item) => sameName(item.patientName, patientName) && item.status !== 'cancelled' && item.date >= today)
     .sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))
 
   function chooseDate(next: string) {
@@ -101,52 +127,62 @@ function PatientBookingCard({ patientId, appointments, acceptingDates, onBookOnl
     setConfirmation('')
   }
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault()
-    const result = onBookOnline({ date, time: selectedTime, reason })
+    if (sending) return
+    setSending(true)
+    const result = await onBookOnline({ date, time: selectedTime, reason })
+    setSending(false)
     if (result.error) {
       setError(result.error)
+      bookings.reload()
       return
     }
     setConfirmation(`Booked for ${longDate(date)} at ${formatTime(selectedTime)}. Reference ${result.reference}. Please confirm your arrival at reception.`)
     setSelectedTime('')
     setReason('')
     setError('')
+    bookings.reload()
   }
 
   return <section className="role-demo-surface patient-booking-card" aria-label="Book online">
     <div className="role-demo-section-heading"><div><div className="role-demo-kicker">BOOK ONLINE</div><h2>Choose a time that suits you</h2><p>Booked times show as booked. Other patients’ details are never shown.</p></div></div>
     <div className="patient-booking-body">
       <div className="patient-booking-toolbar">
-        <label className="patient-booking-date"><span>Date</span><input type="date" min={today} max={dateKey(addDays(now, ONLINE_BOOKING_DAYS))} value={date} onChange={(event) => chooseDate(event.target.value)} /></label>
+        <label className="patient-booking-date"><span>Date</span><input type="date" min={today} max={horizon} value={date} onChange={(event) => chooseDate(event.target.value)} /></label>
         <span className={`role-demo-intake-status ${accepting ? 'is-open' : ''}`}><span />{accepting ? 'Accepting bookings' : 'Not accepting bookings'}</span>
       </div>
-      <p className="patient-booking-status">{accepting ? 'Dr. Reyes is accepting online bookings on this day.' : 'Dr. Reyes is not accepting online bookings on this day. Booked times are shown so you can plan around them.'}</p>
-      <ul className="patient-slot-legend" aria-label="What each time means">
-        <li><i className="patient-legend-swatch is-open" aria-hidden="true" />Open</li>
-        <li><i className="patient-legend-swatch is-selected" aria-hidden="true" />Selected</li>
-        <li><i className="patient-legend-swatch is-booked" aria-hidden="true" />Booked</li>
-        <li><i className="patient-legend-swatch is-unavailable" aria-hidden="true" />Passed or not open</li>
-      </ul>
-      <div key={date} className="patient-slot-grid" role="group" aria-label="Times on this day">
-        {slots.map((slot) => {
-          const selected = selectedTime === slot.time
-          return <button key={slot.time} type="button" className={`patient-slot patient-slot-${slot.status}`} disabled={slot.status !== 'open'} aria-pressed={selected} aria-label={`${formatTime(slot.time)} · ${slotLabels[slot.status]}`} onClick={() => { setSelectedTime(slot.time); setError(''); setConfirmation('') }}>
-            <span className="patient-slot-time">{formatTime(slot.time)}</span>
-            <span className="patient-slot-state">{slotLabels[slot.status]}</span>
-            {selected && <span className="patient-slot-check" aria-hidden="true"><Check size={13} strokeWidth={2.8} /></span>}
-          </button>
-        })}
-      </div>
-      {selectedTime && <form className="patient-booking-form" onSubmit={submit}>
+      {daysError && <ServerErrorBanner error={daysError} what="Online booking" onRetry={onRetryDays} />}
+      {bookings.error && <ServerErrorBanner error={bookings.error} what="Booked times" onRetry={bookings.reload} />}
+      {!ready && !daysError && !bookings.error && <ServerLoading what="available times" />}
+      {ready && <>
+        <p className="patient-booking-status">{accepting ? 'Dr. Reyes is accepting online bookings on this day.' : 'Dr. Reyes is not accepting online bookings on this day. Booked times are shown so you can plan around them.'}</p>
+        <ul className="patient-slot-legend" aria-label="What each time means">
+          <li><i className="patient-legend-swatch is-open" aria-hidden="true" />Open</li>
+          <li><i className="patient-legend-swatch is-selected" aria-hidden="true" />Selected</li>
+          <li><i className="patient-legend-swatch is-booked" aria-hidden="true" />Booked</li>
+          <li><i className="patient-legend-swatch is-unavailable" aria-hidden="true" />Passed or not open</li>
+        </ul>
+        <div key={date} className="patient-slot-grid" role="group" aria-label="Times on this day">
+          {slots.map((slot) => {
+            const selected = selectedTime === slot.time
+            return <button key={slot.time} type="button" className={`patient-slot patient-slot-${slot.status}`} disabled={slot.status !== 'open'} aria-pressed={selected} aria-label={`${formatTime(slot.time)} · ${slotLabels[slot.status]}`} onClick={() => { setSelectedTime(slot.time); setError(''); setConfirmation('') }}>
+              <span className="patient-slot-time">{formatTime(slot.time)}</span>
+              <span className="patient-slot-state">{slotLabels[slot.status]}</span>
+              {selected && <span className="patient-slot-check" aria-hidden="true"><Check size={13} strokeWidth={2.8} /></span>}
+            </button>
+          })}
+        </div>
+      </>}
+      {selectedTime && <form className="patient-booking-form" onSubmit={submit} aria-busy={sending || undefined}>
         <div className="patient-booking-summary"><div><span>Your selection</span><strong>{longDate(date)}</strong></div><span className="patient-booking-summary-time">{formatTime(selectedTime)} · {ONLINE_VISIT_MINUTES} min</span></div>
         <label><span>Reason for visit (optional)</span><input maxLength={REASON_MAX_LENGTH} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="For example: follow-up on my blood pressure" /></label>
-        <button className="role-demo-button role-demo-button-primary" type="submit">Confirm booking</button>
+        <button className="role-demo-button role-demo-button-primary" type="submit" disabled={sending}>{sending ? 'Booking…' : 'Confirm booking'}</button>
       </form>}
       {error && <p className="role-demo-form-error" role="alert">{error}</p>}
       {confirmation && <p className="role-demo-confirmation" role="status"><CheckCircle2 size={17} aria-hidden="true" />{confirmation}</p>}
       <h3>Your upcoming appointments</h3>
-      {upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => {
+      {!bookingsReady && !bookings.error ? <ServerLoading what="your appointments" /> : bookings.error ? null : upcoming.length ? <ul className="patient-upcoming">{upcoming.map((item) => {
         const tile = dateTile(item.date)
         return <li key={item.id}><time className="patient-upcoming-date" dateTime={item.date} aria-hidden="true"><span>{tile.month}</span><strong>{tile.day}</strong></time><div className="patient-upcoming-copy"><strong>{longDate(item.date)}</strong><span>{formatTime(item.time)} · {item.reason}</span></div><span className="patient-upcoming-badge">{appointmentLabels[item.status]}</span></li>
       })}</ul> : <p className="role-demo-small-note">You have no upcoming appointments.</p>}
@@ -154,7 +190,7 @@ function PatientBookingCard({ patientId, appointments, acceptingDates, onBookOnl
   </section>
 }
 
-const appointmentLabels: Record<Appointment['status'], string> = { scheduled: 'Scheduled', confirmed: 'Confirmed', checked_in: 'Checked in', completed: 'Completed', cancelled: 'Cancelled' }
+const appointmentLabels: Record<Appointment['status'], string> = { scheduled: 'Scheduled', confirmed: 'Confirmed', checked_in: 'Checked in', completed: 'Completed', cancelled: 'Cancelled', no_show: 'No show' }
 
 function receptionIntakeLabel(intake: IntakeStatus | null, session: QueueSession | null): string {
   if (intake === 'open') return 'Check-in open'
@@ -163,11 +199,19 @@ function receptionIntakeLabel(intake: IntakeStatus | null, session: QueueSession
   return `Closed at ${session?.closesAt ?? ''}`
 }
 
-export function ReceptionDemoPage({ patients, appointments, session, intake, onSignOut, onRegister, onSchedule, onAddToQueue, onTriage, onToggleQueue }: {
+export function ReceptionDemoPage({ patients, appointments, appointmentsState, appointmentsError, onRetryAppointments, session, intake, intakeState, intakeError, queueState, queueError, onRetryQueue, onSignOut, onRegister, onSchedule, onAddToQueue, onTriage, onToggleQueue }: {
   patients: Patient[]
-  appointments: Appointment[]
+  appointments: ServerAppointment[]
+  appointmentsState: ViewState
+  appointmentsError: ApiError | null
+  onRetryAppointments: () => void
   session: QueueSession | null
   intake: IntakeStatus | null
+  intakeState: ViewState
+  intakeError: ApiError | null
+  queueState: ViewState
+  queueError: ApiError | null
+  onRetryQueue: () => void
   onSignOut: () => void
   onRegister: () => void
   onSchedule: () => void
@@ -177,13 +221,14 @@ export function ReceptionDemoPage({ patients, appointments, session, intake, onS
   onToggleQueue: () => void
 }) {
   const today = dateKey(new Date())
-  const currentSession = session?.date === today ? session : null
-  const entries = currentSession?.entries ?? []
-  const todayAppointments = appointments.filter((appointment) => appointment.date === today && appointment.status !== 'cancelled').sort((a, b) => a.time.localeCompare(b.time))
-  const todayPatientIds = new Set([...todayAppointments.map((appointment) => appointment.patientId), ...entries.map((entry) => entry.patientId)])
-  const todayPatients = patients.filter((patient) => patient.joined === today || todayPatientIds.has(patient.id))
+  const entries = queueState === 'ready' && session ? session.entries : []
+  const todayAppointments = appointmentsState === 'ready' ? appointments.filter((appointment) => appointment.status !== 'cancelled').sort((a, b) => a.time.localeCompare(b.time)) : []
+  const linkedPatientIds = new Set(entries.flatMap((entry) => entry.patientId ? [entry.patientId] : []))
+  const todayPatients = patients.filter((patient) => patient.joined === today || linkedPatientIds.has(patient.id))
   const patientById = new Map(patients.map((patient) => [patient.id, patient]))
-  const awaitingDoctor = entries.filter((entry) => isAwaitingDoctor(entry) && entry.patientId && patientById.has(entry.patientId))
+  const awaitingDoctor = entries.filter((entry) => isAwaitingDoctor(entry))
+  const intakeReady = intakeState === 'ready'
+  const currentSession = intakeReady && session ? session : null
 
   return <div className="role-demo-shell">
     <DemoHeader role="Attendant / Secretary" onSignOut={onSignOut} />
@@ -192,36 +237,42 @@ export function ReceptionDemoPage({ patients, appointments, session, intake, onS
 
       <p className="role-demo-preview-note"><CheckCircle2 size={16} />This is a role-specific demo with synthetic records. Account authentication and server permissions are not connected.</p>
 
-      <div className="role-demo-stats"><div><span><CalendarDays size={20} /></span><div><strong>{todayAppointments.length}</strong><small>Bookings today</small></div></div><div><span><ClipboardList size={20} /></span><div><strong>{awaitingDoctor.length}</strong><small>Waiting for the doctor</small></div></div><div><span><Users size={20} /></span><div><strong>{todayPatients.length}</strong><small>Patients on today’s list</small></div></div></div>
+      <div className="role-demo-stats"><div><span><CalendarDays size={20} /></span><div><strong>{appointmentsState === 'ready' ? todayAppointments.length : '–'}</strong><small>Bookings today</small></div></div><div><span><ClipboardList size={20} /></span><div><strong>{queueState === 'ready' ? awaitingDoctor.length : '–'}</strong><small>Waiting for the doctor</small></div></div><div><span><Users size={20} /></span><div><strong>{todayPatients.length}</strong><small>Patients on today’s list</small></div></div></div>
 
       <div className="role-demo-reception-grid">
         <section className="role-demo-surface role-demo-queue" aria-labelledby="reception-demo-queue-heading">
           <div className="role-demo-section-heading"><div><div className="role-demo-kicker">ARRIVAL & HANDOFF</div><h2 id="reception-demo-queue-heading">Today’s reception queue</h2></div>{currentSession && <span className={`role-demo-intake-status ${intake === 'open' ? 'is-open' : ''}`}><span />{receptionIntakeLabel(intake, currentSession)}</span>}</div>
-          {currentSession && <div className="role-demo-queue-toolbar"><p>Confirm the patient’s identity. Recording vitals is optional; the doctor chooses who is seen next.</p>{intake === 'open' || intake === 'paused'
+          {intakeError && <ServerErrorBanner error={intakeError} what="Today’s intake" onRetry={onRetryQueue} />}
+          {intakeState === 'loading' && <ServerLoading what="today’s intake" />}
+          {queueError && <ServerErrorBanner error={queueError} what="Today’s reception queue" onRetry={onRetryQueue} />}
+          {queueState === 'loading' && !queueError && <ServerLoading what="today’s reception queue" />}
+          {currentSession && queueState === 'ready' && <div className="role-demo-queue-toolbar"><p>Confirm the patient’s identity. Recording vitals is optional; the doctor chooses who is seen next.</p>{intake === 'open' || intake === 'paused'
             ? <button type="button" className="role-demo-button role-demo-button-secondary" onClick={onToggleQueue}>{currentSession.isOpen ? 'Pause check-in' : 'Resume check-in'}</button>
             : <p className="role-demo-small-note">{intake === 'expired' ? `Check-in closed at ${currentSession.closesAt ?? ''}. Only the doctor can change the closing time.` : 'Intake is closed for today. Only the doctor can reopen it.'}</p>}</div>}
-          {entries.length > 0 ? <ul className="role-demo-queue-list">{entries.map((entry) => {
+          {queueState === 'ready' && entries.length > 0 ? <ul className="role-demo-queue-list">{entries.map((entry) => {
             const patient = entry.patientId ? patientById.get(entry.patientId) : undefined
             const stageLabel = entry.stage === 'complete' ? 'Visit complete' : entry.stage === 'consulting' ? 'With doctor' : entry.stage === 'ready' || entry.stage === 'triage' ? 'Waiting for doctor' : entry.status === 'completed' ? 'Ticket closed' : entry.status === 'called' ? 'Called' : 'Waiting at reception'
-            const canTriage = Boolean(patient && canRecordTriage(entry))
-            return <li key={entry.id}><span className="role-demo-queue-number">{entry.number}</span><div className="role-demo-queue-person"><strong>{entry.name}</strong><span>{patient?.patientNumber ?? 'Patient link not available'}{entry.phone ? ` · ${entry.phone}` : ''}</span><small>{stageLabel}</small></div>{canTriage ? <button type="button" className="role-demo-button role-demo-button-soft" onClick={() => onTriage(entry.id)}><ClipboardList size={15} />Record triage</button> : <span className="role-demo-queue-stage"><CheckCircle2 size={15} />{stageLabel}</span>}</li>
-          })}</ul> : <div className="role-demo-empty"><QrCode size={29} strokeWidth={1.5} /><h3>{currentSession ? 'Ready for the first arrival' : 'Today’s intake has not opened'}</h3><p>{currentSession ? 'Patient check-ins appear here and go straight to the doctor. Recording triage is optional.' : 'The doctor opens intake and prepares today’s QR. You can still help patients register at reception.'}</p></div>}
+            const canTriage = canRecordTriage(entry)
+            return <li key={entry.id}><span className="role-demo-queue-number">{entry.number}</span><div className="role-demo-queue-person"><strong>{entry.name}</strong><span>{patient?.patientNumber ?? 'No chart yet'}{entry.phone ? ` · ${entry.phone}` : ''}</span><small>{stageLabel}</small></div>{canTriage ? <button type="button" className="role-demo-button role-demo-button-soft" onClick={() => onTriage(entry.id)}><ClipboardList size={15} />Record triage</button> : <span className="role-demo-queue-stage"><CheckCircle2 size={15} />{stageLabel}</span>}</li>
+          })}</ul> : queueState === 'ready' ? <div className="role-demo-empty"><QrCode size={29} strokeWidth={1.5} /><h3>{currentSession ? 'Ready for the first arrival' : intakeReady ? 'Today’s intake has not opened' : 'No patients in line'}</h3><p>{currentSession ? 'Patient check-ins appear here and go straight to the doctor. Recording triage is optional.' : 'The doctor opens intake and prepares today’s QR. You can still add a patient by hand.'}</p></div> : null}
         </section>
 
         <section className="role-demo-surface role-demo-appointments" aria-labelledby="reception-demo-appointments-heading">
           <div className="role-demo-section-heading"><div><div className="role-demo-kicker">THE CLINIC DAY</div><h2 id="reception-demo-appointments-heading">Today’s appointments</h2></div><Clock3 size={19} /></div>
-          {todayAppointments.length > 0 ? <ul className="role-demo-appointment-list">{todayAppointments.map((appointment) => {
-            const patient = patientById.get(appointment.patientId)
-            return <li key={appointment.id}><time>{appointment.time}</time><div><strong>{patient?.name ?? 'Patient not available'}</strong><span>{appointment.reason || 'Clinic appointment'}</span><small>{appointmentLabels[appointment.status]}</small></div></li>
-          })}</ul> : <div className="role-demo-empty"><CalendarDays size={27} strokeWidth={1.5} /><h3>No bookings today</h3><p>Book an appointment to help plan the clinic day.</p><button type="button" className="role-demo-inline-action" onClick={onSchedule}><Plus size={14} />Book an appointment</button></div>}
+          {appointmentsError && <ServerErrorBanner error={appointmentsError} what="Today’s appointments" onRetry={onRetryAppointments} />}
+          {appointmentsState === 'loading' && <ServerLoading what="today’s appointments" />}
+          {appointmentsState === 'ready' && (todayAppointments.length > 0 ? <ul className="role-demo-appointment-list">{todayAppointments.map((appointment) => (
+            <li key={appointment.id}><time>{appointment.time}</time><div><strong>{appointment.patientName}</strong><span>{appointment.reason || 'Clinic appointment'}</span><small>{appointmentLabels[appointment.status]} · {appointment.patientNumber}</small></div></li>
+          ))}</ul> : <div className="role-demo-empty"><CalendarDays size={27} strokeWidth={1.5} /><h3>No bookings today</h3><p>Book an appointment to help plan the clinic day.</p><button type="button" className="role-demo-inline-action" onClick={onSchedule}><Plus size={14} />Book an appointment</button></div>)}
         </section>
       </div>
 
       <section className="role-demo-surface role-demo-demographics" aria-labelledby="reception-demo-patients-heading">
-        <div className="role-demo-section-heading"><div><div className="role-demo-kicker">REGISTRATION DETAILS</div><h2 id="reception-demo-patients-heading">Today’s patient details</h2><p>Demographics for today’s appointments, arrivals, and new registrations.</p></div><UserRound size={20} /></div>
+        <div className="role-demo-section-heading"><div><div className="role-demo-kicker">REGISTRATION DETAILS</div><h2 id="reception-demo-patients-heading">Today’s patient details</h2><p>Demographics for today’s arrivals and new registrations. Charts are kept in this browser.</p></div><UserRound size={20} /></div>
         {todayPatients.length > 0 ? <ul className="role-demo-demographic-list">{todayPatients.map((patient) => <li key={patient.id}><span className="role-demo-person-avatar">{patient.initials}</span><div><strong>{patient.name}</strong><span>{patient.patientNumber}</span></div><div><small>Date of birth</small><span>{patient.birthDate || 'Not recorded'}</span></div><div><small>Sex</small><span>{patient.sex || 'Not recorded'}</span></div><div><small>Contact number</small><span>{patient.phone || 'Not recorded'}</span></div></li>)}</ul> : <div className="role-demo-empty role-demo-empty-compact"><Users size={27} strokeWidth={1.5} /><h3>No patients on today’s list yet</h3><p>New registrations and linked arrivals will appear here.</p></div>}
       </section>
     </main>
     <DemoFooter />
   </div>
 }
+
