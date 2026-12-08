@@ -278,7 +278,11 @@ function parseReceipt(value: unknown): CheckInReceipt {
 
 // --- Transport -------------------------------------------------------------------------------
 
-async function request<T>(method: string, path: string, parse: (payload: unknown) => T, body?: unknown): Promise<T> {
+// recover: turns a documented non-2xx reply into a result instead of an error (a chart conflict is a normal sync outcome).
+async function request<T>(
+  method: string, path: string, parse: (payload: unknown) => T, body?: unknown,
+  recover?: (status: number, payload: unknown) => T | undefined,
+): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   let response: Response
@@ -302,8 +306,12 @@ async function request<T>(method: string, path: string, parse: (payload: unknown
       payload = undefined
     }
   }
-  if (!response.ok) throw errorFromResponse(response.status, payload)
   try {
+    if (!response.ok) {
+      const recovered = recover?.(response.status, payload)
+      if (recovered !== undefined) return recovered
+      throw errorFromResponse(response.status, payload)
+    }
     return parse(payload)
   } catch (error) {
     if (error instanceof ApiError) throw error
@@ -404,4 +412,46 @@ export function getCheckInStatus(token: string): Promise<CheckInStatus> {
 
 export function checkIn(token: string, input: CheckInInput): Promise<CheckInReceipt> {
   return request('POST', `/api/intake/${enc(token)}/check-in`, parseReceipt, input)
+}
+
+// --- Offline chart sync (docs/API.md "Charts") ----------------------------------------------------
+// Charts travel whole, in the browser's own chart format. The caller validates a pulled chart before using it.
+
+export type ChartPushInput = { id: string; changeId: string; deviceId: string; baseVersion: number; chart: unknown }
+export type ChartPushResult =
+  | { outcome: 'applied'; version: number }
+  | { outcome: 'conflict'; serverVersion: number; serverChart: unknown }
+export type PulledChart = { id: string; version: number; chart: unknown }
+export type ChartPage = { charts: PulledChart[]; cursor: number; more: boolean }
+
+function wholeNumber(value: unknown, min: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min) invalid()
+  return value
+}
+
+export function pushChart(input: ChartPushInput): Promise<ChartPushResult> {
+  const { id, ...body } = input
+  return request<ChartPushResult>('PUT', `/api/charts/${enc(id)}`, (payload) => {
+    const item = record(payload)
+    if (item.outcome !== 'applied') invalid()
+    return { outcome: 'applied', version: wholeNumber(item.version, 1) }
+  }, body, (status, payload) => {
+    if (status !== 409 || !isRecord(payload) || payload.code !== 'chart_conflict') return undefined
+    return { outcome: 'conflict', serverVersion: wholeNumber(payload.serverVersion, 1), serverChart: payload.serverChart }
+  })
+}
+
+export function pullCharts(since: number): Promise<ChartPage> {
+  return request('GET', `/api/charts?since=${enc(String(since))}`, (payload) => {
+    const item = record(payload)
+    if (!Array.isArray(item.charts) || typeof item.more !== 'boolean') invalid()
+    return {
+      charts: item.charts.map((value) => {
+        const chart = record(value)
+        return { id: str(chart.id), version: wholeNumber(chart.version, 1), chart: chart.chart }
+      }),
+      cursor: wholeNumber(item.cursor, 0),
+      more: item.more,
+    }
+  })
 }

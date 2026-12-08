@@ -1,5 +1,5 @@
 import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { ApiError, findOwnAppointments, getAvailability, type CheckInReceipt, type PatientIdentity, type ServerAppointment } from './api'
 import { usePolledResource } from './serverState'
 import { ServerErrorBanner, ServerLoading } from './ServerStatus'
@@ -229,7 +229,7 @@ function receptionIntakeLabel(intake: IntakeStatus | null, session: QueueSession
   return `Closed at ${session?.closesAt ?? ''}`
 }
 
-export function ReceptionDemoPage({ patients, appointments, appointmentsState, appointmentsError, onRetryAppointments, session, intake, intakeState, intakeError, queueState, queueError, onRetryQueue, onSignOut, onRegister, onSchedule, onAddToQueue, onTriage, onToggleQueue }: {
+export function ReceptionDemoPage({ patients, appointments, appointmentsState, appointmentsError, onRetryAppointments, session, intake, intakeState, intakeError, queueState, queueError, onRetryQueue, onSignOut, onRegister, onSchedule, onAddToQueue, onTriage, onToggleQueue, syncStatus }: {
   patients: Patient[]
   appointments: ServerAppointment[]
   appointmentsState: ViewState
@@ -249,6 +249,8 @@ export function ReceptionDemoPage({ patients, appointments, appointmentsState, a
   onAddToQueue: () => void
   onTriage: (entryId: string) => void
   onToggleQueue: () => void
+  // The chart cloud-sync button. Registrations made here are charts too, so reception sees whether they have uploaded.
+  syncStatus?: ReactNode
 }) {
   const today = dateKey(new Date())
   const entries = queueState === 'ready' && session ? session.entries : []
@@ -263,7 +265,7 @@ export function ReceptionDemoPage({ patients, appointments, appointmentsState, a
   return <div className="role-demo-shell">
     <DemoHeader role="Attendant / Secretary" onSignOut={onSignOut} />
     <main className="role-demo-content">
-      <div className="role-demo-reception-heading"><div><div className="role-demo-kicker">A THOUGHTFUL START TO EVERY VISIT</div><h1>Reception workspace</h1><p>Welcome patients, prepare their visit, and keep the clinic day moving.</p></div><div className="role-demo-heading-actions"><button type="button" className="role-demo-button role-demo-button-secondary" onClick={onSchedule}><CalendarDays size={17} />Book appointment</button><button type="button" className="role-demo-button role-demo-button-secondary" onClick={onAddToQueue}><ClipboardList size={17} />Add to queue</button><button type="button" className="role-demo-button role-demo-button-primary" onClick={onRegister}><UserRoundPlus size={17} />New walk-in</button></div></div>
+      <div className="role-demo-reception-heading"><div><div className="role-demo-kicker">A THOUGHTFUL START TO EVERY VISIT</div><h1>Reception workspace</h1><p>Welcome patients, prepare their visit, and keep the clinic day moving.</p></div><div className="role-demo-heading-actions">{syncStatus}<button type="button" className="role-demo-button role-demo-button-secondary" onClick={onSchedule}><CalendarDays size={17} />Book appointment</button><button type="button" className="role-demo-button role-demo-button-secondary" onClick={onAddToQueue}><ClipboardList size={17} />Add to queue</button><button type="button" className="role-demo-button role-demo-button-primary" onClick={onRegister}><UserRoundPlus size={17} />New walk-in</button></div></div>
 
       <p className="role-demo-preview-note"><CheckCircle2 size={16} />This is a role-specific demo with synthetic records. Account authentication and server permissions are not connected.</p>
 

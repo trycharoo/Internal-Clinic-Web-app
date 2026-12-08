@@ -161,3 +161,101 @@ test.describe.serial('clinic devices share one server', () => {
     await expect(doctor.locator('.queue-table-row', { hasText: checkInName }).locator('.queue-number')).toHaveText(ticketNumber)
   })
 })
+
+// SYN-01..SYN-04 against the real API and PostgreSQL: a doctor's laptop and the clinic tablet each keep charts on the
+// device, work offline, and meet in the cloud. Sofia Reyes (p-1001) is one of the demo's sample charts on every device.
+test.describe.serial('charts written offline reach the other device', () => {
+  const run = Math.random().toString(36).slice(2, 8)
+  const laptopNote = `Laptop visit written offline ${run}`
+  const laptopFollowUp = `Laptop follow-up ${run}`
+  const tabletNote = `Tablet visit written offline ${run}`
+  let laptopContext: BrowserContext
+  let tabletContext: BrowserContext
+  let laptop: Page
+  let tablet: Page
+
+  const syncButton = (page: Page) => page.getByRole('button', { name: /^Cloud sync:/ })
+
+  async function openSofia(page: Page) {
+    await page.getByRole('textbox', { name: 'Search patients', exact: true }).fill('Sofia Reyes')
+    await page.locator('.search-popover').getByRole('button', { name: /Sofia Reyes/ }).click()
+    await expect(page.getByRole('heading', { name: 'Sofia Reyes', exact: true })).toBeVisible()
+  }
+
+  async function saveVisit(page: Page, note: string) {
+    await openSofia(page)
+    await page.locator('.chart-tabs').getByRole('button', { name: /^Visit notes/ }).click()
+    await page.getByLabel(/^Interview notes/).fill(note)
+    await page.getByRole('button', { name: 'Save visit to chart' }).click()
+    await expect(page.getByRole('heading', { name: 'Medical history', exact: true })).toBeVisible()
+  }
+
+  async function syncNow(page: Page) {
+    await syncButton(page).click()
+    const panel = page.getByRole('dialog', { name: 'Charts on this device' })
+    await panel.getByRole('button', { name: 'Sync now' }).click()
+    await page.keyboard.press('Escape')
+  }
+
+  async function historyOf(page: Page) {
+    await openSofia(page)
+    await page.locator('.chart-tabs').getByRole('button', { name: /^Medical history/ }).click()
+    return page.locator('main')
+  }
+
+  test.beforeAll(async ({ browser }) => {
+    laptopContext = await browser.newContext()
+    tabletContext = await browser.newContext()
+    laptop = await laptopContext.newPage()
+    tablet = await tabletContext.newPage()
+    await signIn(laptop, 'Doctor')
+    await signIn(tablet, 'Doctor')
+    await expect(syncButton(laptop)).toHaveAccessibleName('Cloud sync: Saved to cloud', { timeout: 20_000 })
+    await expect(syncButton(tablet)).toHaveAccessibleName('Cloud sync: Saved to cloud', { timeout: 20_000 })
+  })
+
+  test.afterAll(async () => {
+    await laptopContext?.close()
+    await tabletContext?.close()
+  })
+
+  test('a visit saved on the laptop with no connection uploads when it reconnects and appears on the tablet', async () => {
+    await laptopContext.setOffline(true)
+    await saveVisit(laptop, laptopNote)
+    await expect(syncButton(laptop)).toHaveAccessibleName('Cloud sync: Offline · 1 waiting')
+    const before = await tablet.evaluate(async () => (await fetch('/api/charts?since=0&limit=200')).json())
+    const cloudCopy = (body: { charts: Array<{ id: string; chart: { records: Array<{ notes?: string }> } }> }) =>
+      body.charts.find((item) => item.id === 'p-1001')?.chart.records.some((record) => record.notes === laptopNote) ?? false
+    expect(cloudCopy(before)).toBe(false)
+
+    await laptopContext.setOffline(false)
+    await expect(syncButton(laptop)).toHaveAccessibleName('Cloud sync: Saved to cloud', { timeout: 20_000 })
+    expect(cloudCopy(await tablet.evaluate(async () => (await fetch('/api/charts?since=0&limit=200')).json()))).toBe(true)
+
+    await syncNow(tablet)
+    await expect(await historyOf(tablet)).toContainText(laptopNote, { timeout: 20_000 })
+  })
+
+  test('when both devices change the chart, neither version is lost and the doctor chooses which continues', async () => {
+    await tabletContext.setOffline(true)
+    await saveVisit(tablet, tabletNote)
+    await expect(syncButton(tablet)).toHaveAccessibleName('Cloud sync: Offline · 1 waiting')
+    // Meanwhile the laptop, online, records another visit for the same patient.
+    await saveVisit(laptop, laptopFollowUp)
+    await expect(syncButton(laptop)).toHaveAccessibleName('Cloud sync: Saved to cloud', { timeout: 20_000 })
+
+    await tabletContext.setOffline(false)
+    await expect(syncButton(tablet)).toHaveAccessibleName('Cloud sync: 1 chart needs review', { timeout: 20_000 })
+    // The tablet still shows its own visit; nothing was overwritten.
+    await expect(await historyOf(tablet)).toContainText(tabletNote)
+
+    await syncButton(tablet).click()
+    const panel = tablet.getByRole('dialog', { name: 'Charts on this device' })
+    await panel.getByRole('region', { name: 'Charts that need review' }).getByRole('button', { name: "Keep this device's version" }).click()
+    await expect(panel.getByRole('status')).toHaveText('Every chart change on this device is saved in the cloud.', { timeout: 20_000 })
+    await tablet.keyboard.press('Escape')
+
+    await syncNow(laptop)
+    await expect(await historyOf(laptop)).toContainText(tabletNote, { timeout: 20_000 })
+  })
+})

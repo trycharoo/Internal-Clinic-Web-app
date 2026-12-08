@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError, checkIn, checkInStatusNotice, errorFromResponse, getBookingDays, getCheckInStatus, getIntakeToday, intakeAction,
   isServerFailure, listAppointments, listQueue, parseAppointment, parseIntakeToday, parseTicket, SERVER_ERROR_MESSAGE,
-  UNREACHABLE_MESSAGE, updateQueueEntry, userMessage, createAppointment, addQueueEntry, saveBookingDays,
+  UNREACHABLE_MESSAGE, updateQueueEntry, userMessage, createAppointment, addQueueEntry, saveBookingDays, pullCharts, pushChart,
 } from './api'
 
 // The client is tested against stubbed responses: each case states the documented error or success body it expects.
@@ -202,5 +202,48 @@ describe('requests', () => {
     const receipt = await checkIn('tok', { name: 'Ana', phone: '0917', birthDate: '1948-01-01', sex: 'Female', allergyStatus: 'unknown' })
     expect(receipt).toEqual({ number: 'P-001', lane: 'priority', joinedAt: '2026-12-08T02:35:34.295Z' })
     expect(fetchMock.mock.calls[0][0]).toBe('/api/intake/tok/check-in')
+  })
+})
+
+describe('chart sync requests', () => {
+  const upload = { id: 'p-1001', changeId: '6f1c2b8e-4a5d-4c3b-9e2f-1a2b3c4d5e6f', deviceId: 'device-abc12345', baseVersion: 2, chart: { id: 'p-1001' } }
+
+  it('uploads a whole chart with PUT to the chart’s own path and reads the new version', async () => {
+    const mock = stubFetch(json(200, { outcome: 'applied', version: 3 }))
+    await expect(pushChart({ ...upload, id: 'p 1/x' })).resolves.toEqual({ outcome: 'applied', version: 3 })
+    const [path, init] = mock.mock.calls[0]
+    expect(path).toBe('/api/charts/p%201%2Fx')
+    expect(init?.method).toBe('PUT')
+    expect(JSON.parse(String(init?.body))).toEqual({ changeId: upload.changeId, deviceId: upload.deviceId, baseVersion: 2, chart: { id: 'p-1001' } })
+  })
+
+  it('returns a chart conflict as a result carrying the other device’s version, not as an error', async () => {
+    stubFetch(json(409, { code: 'chart_conflict', detail: 'Changed elsewhere.', serverVersion: 4, serverChart: { id: 'p-1001', notes: 'tablet' } }))
+    await expect(pushChart(upload)).resolves.toEqual({ outcome: 'conflict', serverVersion: 4, serverChart: { id: 'p-1001', notes: 'tablet' } })
+  })
+
+  it('throws other refusals, server errors, unreachable servers and malformed replies', async () => {
+    stubFetch(json(409, { code: 'change_id_reused', detail: 'Reused.' }))
+    await expect(pushChart(upload)).rejects.toMatchObject({ status: 409, code: 'change_id_reused' })
+    stubFetch(json(409, { code: 'chart_conflict', serverVersion: 0, serverChart: {} }))
+    await expect(pushChart(upload)).rejects.toMatchObject({ code: 'invalid_response' })
+    stubFetch(json(500, { code: 'internal_error', detail: 'x' }))
+    await expect(pushChart(upload)).rejects.toMatchObject({ status: 500 })
+    stubFetch(new TypeError('Failed to fetch'))
+    await expect(pushChart(upload)).rejects.toMatchObject({ unreachable: true })
+    stubFetch(json(200, { outcome: 'conflict' }))
+    await expect(pushChart(upload)).rejects.toMatchObject({ code: 'invalid_response' })
+    stubFetch(json(200, { outcome: 'applied', version: 0 }))
+    await expect(pushChart(upload)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('pulls charts after a cursor and validates the page shape', async () => {
+    const mock = stubFetch(json(200, { charts: [{ id: 'p-1001', version: 2, chart: { id: 'p-1001' }, updatedAt: '2026-11-09T01:00:00Z' }], cursor: 9, more: false }))
+    await expect(pullCharts(7)).resolves.toEqual({ charts: [{ id: 'p-1001', version: 2, chart: { id: 'p-1001' } }], cursor: 9, more: false })
+    expect(mock.mock.calls[0][0]).toBe('/api/charts?since=7')
+    for (const bad of [{ charts: {}, cursor: 1, more: false }, { charts: [], cursor: -1, more: false }, { charts: [], cursor: 1 }, { charts: [{ id: 'x', version: 0 }], cursor: 1, more: false }]) {
+      stubFetch(json(200, bad))
+      await expect(pullCharts(0)).rejects.toMatchObject({ code: 'invalid_response' })
+    }
   })
 })
