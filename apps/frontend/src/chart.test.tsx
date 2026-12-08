@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { dateKey } from './clinic'
 import { MAX_DOCUMENT_BYTES } from './workflow'
-import { patient, queue, storageKeys } from './test/fixtures'
-import { createUser, openChart, prescriptionTab, renderDemo, savedPatients, savedQueue, secondPatient, seedBaseStorage, signIntoDemo, startVisit } from './test/helpers'
+import { patient, storageKeys } from './test/fixtures'
+import { testClinic } from './test/testClinic'
+import { createUser, openChart, prescriptionTab, renderDemo, savedPatients, savedQueue, secondPatient, seedBaseStorage, seedQueue, signIntoDemo, startVisit } from './test/helpers'
 
 beforeEach(() => {
   seedBaseStorage()
@@ -216,9 +217,20 @@ describe('clinical documentation and isolation', () => {
   })
 })
 
+// Parser calls get the scripted responses in order. Clinic calls (the queue poll, for example) go to the clinic fake.
+function parserFetch(...responses: Array<() => Response>) {
+  const remaining = [...responses]
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).startsWith('/api/documents/')) return testClinic.fetch(input, init)
+    const next = remaining.shift()
+    if (!next) throw new Error('Unexpected parser call')
+    return next()
+  })
+}
+
 describe('document upload and review', () => {
   it('reviews editable extracted text before saving it to only the active patient chart', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ filename: 'lab-result.pdf', file_type: 'pdf', page_count: 2, ocr_pages_used: [2], text: 'Original extracted result', processing_time_ms: 120 }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const fetchMock = parserFetch(() => new Response(JSON.stringify({ filename: 'lab-result.pdf', file_type: 'pdf', page_count: 2, ocr_pages_used: [2], text: 'Original extracted result', processing_time_ms: 120 }), { status: 200, headers: { 'content-type': 'application/json' } }))
     vi.stubGlobal('fetch', fetchMock)
     const user = createUser()
     renderDemo()
@@ -242,9 +254,10 @@ describe('document upload and review', () => {
   })
 
   it('rejects oversized uploads client-side and handles JSON and non-JSON parser error responses cleanly', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Unsupported file type' }), { status: 415, headers: { 'content-type': 'application/json' } }))
-      .mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }))
+    const fetchMock = parserFetch(
+      () => new Response(JSON.stringify({ detail: 'Unsupported file type' }), { status: 415, headers: { 'content-type': 'application/json' } }),
+      () => new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }),
+    )
     vi.stubGlobal('fetch', fetchMock)
     const user = createUser()
     renderDemo()
@@ -255,7 +268,7 @@ describe('document upload and review', () => {
     Object.defineProperty(oversized, 'size', { value: MAX_DOCUMENT_BYTES + 1 })
     fireEvent.change(input, { target: { files: [oversized] } })
     expect(screen.getByRole('alert')).toHaveTextContent('File exceeds 25MB limit.')
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/documents/parse', expect.anything())
 
     fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt', { type: 'text/plain' })] } })
     expect(await screen.findByRole('alert')).toHaveTextContent('Unsupported file type')
@@ -268,36 +281,35 @@ describe('document upload and review', () => {
 })
 
 describe('browser storage resilience and global search', () => {
-  it.each(['{}', 'null', '{'])('recovers from invalid stored patient and appointment data %s', (raw) => {
+  it.each(['{}', 'null', '{'])('recovers from invalid stored patient and queue overlay data %s', (raw) => {
     localStorage.setItem(storageKeys.patients, raw)
-    localStorage.setItem(storageKeys.appointments, raw)
-    localStorage.setItem(storageKeys.queue, raw)
+    localStorage.setItem(storageKeys.queueOverlay, raw)
     renderDemo()
     expect(screen.getByRole('heading', { level: 1, name: /Good morning/ })).toBeInTheDocument()
     expect(savedPatients()).toHaveLength(5)
   })
 
-  it('warns when browser storage is full in workspace and during public check-in', async () => {
+  it('warns when browser storage is full in the workspace, and public check-in still works because the queue is on the server', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
     const view = renderDemo()
-    expect(screen.getByRole('alert')).toHaveTextContent('Browser storage is unavailable. Changes may be lost when you reload.')
+    expect(screen.getByRole('alert')).toHaveTextContent('Browser storage is unavailable. Changes to charts may be lost when you reload.')
     view.unmount()
     vi.restoreAllMocks()
 
-    localStorage.setItem(storageKeys.queue, JSON.stringify(queue()))
+    seedQueue({})
     window.history.replaceState({}, '', '/?queue=test-daily-token')
     const user = createUser()
     renderDemo()
-    await user.type(screen.getByRole('textbox', { name: /Full name/ }), 'Test arrival')
+    await user.type(await screen.findByRole('textbox', { name: /Full name/ }), 'Test arrival')
     await user.type(screen.getByRole('textbox', { name: /Phone number/ }), '09171234567')
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="date"]')!, { target: { value: '1990-05-10' } })
     await user.selectOptions(screen.getByRole('combobox', { name: /Sex/ }), 'Female')
     await user.selectOptions(screen.getByRole('combobox', { name: /Allergy status/ }), 'none')
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
     await user.click(screen.getByRole('button', { name: 'Get my queue number' }))
-    expect(screen.getByRole('status')).toHaveTextContent('001')
-    expect(screen.getByRole('alert')).toHaveTextContent('Browser storage is unavailable')
-    expect(savedQueue().entries).toHaveLength(0)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('R-001'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(savedQueue().entries).toHaveLength(1)
   })
 
   it('trims outer spaces in global patient searches and focuses search on Ctrl/Cmd+K', async () => {
