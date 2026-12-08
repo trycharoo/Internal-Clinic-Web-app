@@ -169,6 +169,166 @@ describe('clinical documentation and isolation', () => {
     expect(screen.getByText('Patient reports symptoms since yesterday.')).toBeInTheDocument()
   })
 
+  it('edits a saved visit from the medical history, stamps the edit time, and keeps it after reload', async () => {
+    const triage = { complaint: 'Cough', notes: 'Since Monday', bloodPressure: '', weight: '', temperature: '' }
+    const saved = { id: 'r-old', date: '2026-11-02', signs: 'Temp 37.1', symptoms: 'Dry cough', diagnosis: 'URTI', notes: 'First note', encounterId: 'enc-1', triage }
+    const other = { id: 'r-other', date: '2026-10-01', signs: '', symptoms: '', diagnosis: 'Older visit', notes: '' }
+    localStorage.setItem(storageKeys.patients, JSON.stringify([patient({ records: [saved, other], lastVisit: '2026-11-02' }), secondPatient()]))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-09T14:05:00'))
+    const user = createUser()
+    const view = renderDemo()
+    await openChart(user)
+    await user.click(screen.getByRole('button', { name: /^Medical history/ }))
+    expect(screen.queryByText(/Last edited/)).not.toBeInTheDocument()
+
+    // Cancelling discards the draft.
+    await user.click(screen.getByRole('button', { name: /^Edit visit of .*URTI/ }))
+    const cancelled = within(screen.getByRole('form', { name: 'Edit visit note' }))
+    expect(cancelled.getByText('Not edited since it was saved')).toBeInTheDocument()
+    await user.clear(cancelled.getByRole('textbox', { name: 'Assessment / diagnosis' }))
+    await user.type(cancelled.getByRole('textbox', { name: 'Assessment / diagnosis' }), 'Discarded')
+    await user.click(cancelled.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText('Discarded')).not.toBeInTheDocument()
+    expect(savedPatients()[0].records[0]).toEqual(saved)
+
+    // An edit that empties the visit is refused and changes nothing.
+    await user.click(screen.getByRole('button', { name: /^Edit visit of .*URTI/ }))
+    let form = within(screen.getByRole('form', { name: 'Edit visit note' }))
+    expect(form.getByText(/Attendant triage/)).toBeInTheDocument()
+    for (const name of ['Assessment / diagnosis', /^Signs/, /^Symptoms/, 'Interview notes']) await user.clear(form.getByRole('textbox', { name }))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    expect(form.getByRole('alert')).toHaveTextContent('Keep a note, signs, symptoms, or diagnosis in this visit.')
+    expect(savedPatients()[0].records[0]).toEqual(saved)
+    await user.click(form.getByRole('button', { name: 'Cancel' }))
+
+    // A real edit is saved with its time; the date, triage, encounter and the other visit are kept.
+    await user.click(screen.getByRole('button', { name: /^Edit visit of .*URTI/ }))
+    form = within(screen.getByRole('form', { name: 'Edit visit note' }))
+    await user.clear(form.getByRole('textbox', { name: 'Assessment / diagnosis' }))
+    await user.type(form.getByRole('textbox', { name: 'Assessment / diagnosis' }), '  Acute bronchitis  ')
+    await user.type(form.getByRole('textbox', { name: 'Interview notes' }), ' and wheeze')
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    expect(screen.queryByRole('form', { name: 'Edit visit note' })).not.toBeInTheDocument()
+    const updatedAt = new Date('2026-11-09T14:05:00').toISOString()
+    expect(savedPatients()[0]).toMatchObject({ lastVisit: '2026-11-02', records: [{ ...saved, diagnosis: 'Acute bronchitis', notes: 'First note and wheeze', updatedAt }, other] })
+    expect(savedPatients()[1].records).toEqual(secondPatient().records)
+    expect(screen.getByText('Visit note updated in the patient history.')).toBeInTheDocument()
+    expect(screen.getByText('Acute bronchitis')).toBeInTheDocument()
+    expect(screen.getByText('Last edited').closest('.record-summary')).toHaveTextContent('Acute bronchitis')
+    expect(screen.getByText(/Last edited/)).toHaveTextContent(/Last edited Nov 9, 2026, 2:05\sPM/)
+    expect(screen.getAllByText(/Last edited/)).toHaveLength(1)
+
+    // Saving without changes keeps the earlier edit time.
+    vi.setSystemTime(new Date('2026-11-09T16:00:00'))
+    await user.click(screen.getByRole('button', { name: /^Edit visit of .*Acute bronchitis/ }))
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByText('No changes to save.')).toBeInTheDocument()
+    expect(savedPatients()[0].records[0].updatedAt).toBe(updatedAt)
+    view.unmount()
+
+    renderDemo()
+    await openChart(user)
+    await user.click(screen.getByRole('button', { name: /^Medical history/ }))
+    expect(screen.getByText(/Last edited/)).toHaveTextContent(/Nov 9, 2026, 2:05\sPM/)
+    expect(screen.getByText('First note and wheeze')).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+  it('writes visit notes on a tablet in a full-screen notebook that autosaves, saves to history, and edits saved visits', async () => {
+    const saved = { id: 'r-old', date: '2026-11-02', signs: 'Temp 37.1', symptoms: 'Dry cough', diagnosis: 'URTI', notes: 'First note' }
+    localStorage.setItem(storageKeys.patients, JSON.stringify([patient({ records: [saved], lastVisit: '2026-11-02' }), secondPatient()]))
+    const user = createUser()
+    renderDemo()
+    await openChart(user)
+    await startVisit(user)
+
+    // A finger tap on the interview note opens the notebook; what is written there is live-saved like typing.
+    fireEvent.pointerDown(screen.getByLabelText(/Interview notes/), { pointerType: 'touch' })
+    let page = screen.getByRole('textbox', { name: 'Interview notes, notebook page' })
+    expect(screen.getByRole('dialog', { name: 'Interview notes notebook' })).toBeInTheDocument()
+    await user.type(page, 'Cough for three days, worse at night.')
+    await waitFor(() => expect(savedPatients()[0].notes).toBe('Cough for three days, worse at night.'))
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog', { name: 'Interview notes notebook' })).not.toBeInTheDocument()
+
+    // A pen tap on Signs opens its own notebook page.
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: /^Signs/ }), { pointerType: 'pen' })
+    await user.type(screen.getByRole('textbox', { name: 'Signs, notebook page' }), 'Wheeze on auscultation')
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.getByRole('textbox', { name: /^Signs/ })).toHaveValue('Wheeze on auscultation')
+
+    await user.click(screen.getByRole('button', { name: 'Save visit to chart' }))
+    expect(savedPatients()[0].records[0]).toMatchObject({ notes: 'Cough for three days, worse at night.', signs: 'Wheeze on auscultation' })
+    expect(savedPatients()[0].records[1]).toEqual(saved)
+
+    // Editing a saved visit: Escape closes only the notebook, and the editor keeps the written change.
+    await user.click(screen.getByRole('button', { name: /^Medical history/ }))
+    await user.click(screen.getByRole('button', { name: /^Edit visit of .*URTI/ }))
+    const form = within(screen.getByRole('form', { name: 'Edit visit note' }))
+    fireEvent.pointerDown(form.getByRole('textbox', { name: 'Interview notes' }), { pointerType: 'touch' })
+    page = screen.getByRole('textbox', { name: 'Interview notes, notebook page' })
+    await user.type(page, ' and wheeze')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Interview notes notebook' })).not.toBeInTheDocument()
+    expect(screen.getByRole('form', { name: 'Edit visit note' })).toBeInTheDocument()
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    expect(savedPatients()[0].records[1]).toMatchObject({ id: 'r-old', notes: 'First note and wheeze', diagnosis: 'URTI' })
+  })
+
+
+  it('keeps a handwritten visit note as written: live-saved draft, reload, save to history, and edit', async () => {
+    const user = createUser()
+    const view = renderDemo()
+    await openChart(user)
+    await startVisit(user)
+    const drawOn = (name: string, points: Array<[number, number]>) => {
+      const page = screen.getByRole('application', { name })
+      fireEvent.pointerDown(page, { pointerId: 1, pointerType: 'pen', clientX: points[0][0], clientY: points[0][1], pressure: 0.5, button: 0 })
+      for (const [x, y] of points.slice(1)) fireEvent.pointerMove(page, { pointerId: 1, pointerType: 'pen', clientX: x, clientY: y, pressure: 0.5 })
+      fireEvent.pointerUp(page, { pointerId: 1, pointerType: 'pen' })
+    }
+
+    fireEvent.pointerDown(screen.getByLabelText(/Interview notes/), { pointerType: 'pen' })
+    await user.click(screen.getByRole('button', { name: 'Write' }))
+    drawOn('Interview notes, handwriting page', [[100, 100], [160, 120], [220, 100]])
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(savedPatients()[0].notesInk).toEqual([{ w: expect.any(Number), p: [100, 100, 160, 120, 220, 100] }])
+    expect(savedPatients()[0].notes).toBe('')
+    view.unmount()
+
+    // The handwritten draft survives a reload, like a typed draft.
+    renderDemo()
+    await openChart(user)
+    await startVisit(user)
+    expect(screen.getByRole('img', { name: 'Handwritten interview notes' })).toBeInTheDocument()
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: /^Signs/ }), { pointerType: 'pen' })
+    expect(screen.getByRole('button', { name: 'Write' })).toHaveAttribute('aria-pressed', 'true')
+    drawOn('Signs, handwriting page', [[50, 50], [90, 90]])
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+
+    // Handwriting alone is enough to save the visit; the draft is then cleared from the chart.
+    await user.click(screen.getByRole('button', { name: 'Save visit to chart' }))
+    const [record] = savedPatients()[0].records
+    expect(record).toMatchObject({ notes: '', signs: '', symptoms: '', diagnosis: '' })
+    expect(record.handwriting).toEqual({ notes: [{ w: expect.any(Number), p: [100, 100, 160, 120, 220, 100] }], signs: [{ w: expect.any(Number), p: [50, 50, 90, 90] }] })
+    expect(savedPatients()[0].notesInk).toBeUndefined()
+    expect(screen.getByRole('img', { name: 'Handwritten interview notes' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Handwritten signs' })).toBeInTheDocument()
+    expect(screen.queryByText('No signs or symptoms recorded.')).not.toBeInTheDocument()
+    expect(savedPatients()[1].records).toEqual(secondPatient().records)
+
+    // Clearing the handwritten signs from the saved visit keeps the handwritten note.
+    await user.click(screen.getAllByRole('button', { name: /^Edit visit of/ })[0])
+    const form = within(screen.getByRole('form', { name: 'Edit visit note' }))
+    await user.click(form.getByRole('button', { name: 'Open Signs handwriting' }))
+    await user.click(screen.getByRole('button', { name: 'Clear page' }))
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    expect(savedPatients()[0].records[0].handwriting).toEqual({ notes: record.handwriting!.notes })
+    expect(savedPatients()[0].records[0].updatedAt).toEqual(expect.any(String))
+    expect(screen.queryByRole('img', { name: 'Handwritten signs' })).not.toBeInTheDocument()
+  })
+
   it('assigns distinct record IDs when multiple records are saved in the same millisecond', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-11-09T10:00:00'))
@@ -251,6 +411,38 @@ describe('document upload and review', () => {
     expect(savedPatients()[0].documents).toMatchObject([{ filename: 'lab-result.pdf', pageCount: 2, ocrPagesUsed: [2], text: 'Doctor corrected result' }])
     expect(savedPatients()[1].documents).toEqual([])
     expect(screen.getByText('Doctor corrected result')).toBeInTheDocument()
+  })
+
+  it('shows a reading status for as long as the parser takes, then clears it on success or failure', async () => {
+    // The API keeps the request open while a paused parser host wakes, so the doctor only sees a longer read.
+    const pending: Array<(response: Response) => void> = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith('/api/documents/')
+      ? new Promise<Response>((resolve) => pending.push(resolve))
+      : testClinic.fetch(input, init)))
+    const user = createUser()
+    renderDemo()
+    await openChart(user)
+    expect(screen.queryByText('Reading document…')).not.toBeInTheDocument()
+    const input = screen.getByLabelText('Choose a patient document')
+
+    fireEvent.change(input, { target: { files: [new File(['synthetic pdf'], 'referral.pdf', { type: 'application/pdf' })] } })
+    const status = await screen.findByText('Reading document…')
+    expect(status.closest('[role="status"]')).toHaveTextContent('This can take a few seconds.')
+    expect(screen.getByRole('button', { name: 'Parsing…' })).toBeDisabled()
+    expect(screen.queryByRole('dialog', { name: 'Review extracted text' })).not.toBeInTheDocument()
+
+    pending.shift()!(new Response(JSON.stringify({ filename: 'referral.pdf', file_type: 'pdf', page_count: 1, ocr_pages_used: [], text: 'Synthetic referral text', processing_time_ms: 6 }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    expect(await screen.findByRole('dialog', { name: 'Review extracted text' })).toBeInTheDocument()
+    expect(screen.queryByText('Reading document…')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upload document' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+
+    fireEvent.change(input, { target: { files: [new File(['synthetic pdf'], 'second.pdf', { type: 'application/pdf' })] } })
+    expect(await screen.findByText('Reading document…')).toBeInTheDocument()
+    pending.shift()!(new Response(JSON.stringify({ detail: 'The document reader is not available right now. Please try again in a moment.' }), { status: 503, headers: { 'content-type': 'application/json' } }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The document reader is not available right now. Please try again in a moment.')
+    expect(screen.queryByText('Reading document…')).not.toBeInTheDocument()
+    expect(savedPatients()[0].documents).toEqual([])
   })
 
   it('rejects oversized uploads client-side and handles JSON and non-JSON parser error responses cleanly', async () => {

@@ -1,3 +1,5 @@
+import { isInk, isNoteInk, type Ink, type NoteInk } from './ink'
+
 export type AllergyStatus = 'unknown' | 'none' | 'known'
 export type PatientDocument = {
   id: string
@@ -22,6 +24,8 @@ export type Patient = {
   allergyStatus: AllergyStatus
   lastVisit: string
   notes: string
+  // The live interview draft written by hand and kept as handwriting, saved with the next visit.
+  notesInk?: Ink
   records: MedicalRecord[]
   prescriptions: Prescription[]
   documents?: PatientDocument[]
@@ -30,7 +34,8 @@ export type Patient = {
 export type AllergyDiscrepancy = { reportedStatus: 'none' | 'unknown'; documentedAllergy: string }
 // The doctor's recorded decision on a discrepancy, kept with the visit it was made in.
 export type AllergyReview = { decision: 'kept' | 'removed'; reportedStatus: 'none' | 'unknown'; documentedAllergy: string; reason: string }
-export type MedicalRecord = { id: string; date: string; signs: string; symptoms: string; diagnosis: string; notes?: string; encounterId?: string; triage?: QueueEntry['triage']; allergyReview?: AllergyReview }
+// updatedAt is the ISO time of the last edit made from the medical history. Absent means never edited.
+export type MedicalRecord = { id: string; date: string; signs: string; symptoms: string; diagnosis: string; notes?: string; encounterId?: string; triage?: QueueEntry['triage']; allergyReview?: AllergyReview; updatedAt?: string; handwriting?: NoteInk }
 export type Prescription = {
   id: string
   date: string
@@ -155,6 +160,8 @@ function isMedicalRecord(value: unknown): value is MedicalRecord {
   return isObject(value) && hasStrings(value, ['id', 'signs', 'symptoms', 'diagnosis'])
     && isDateKey(value.date) && (value.notes === undefined || typeof value.notes === 'string')
     && (value.allergyReview === undefined || isAllergyReview(value.allergyReview))
+    && (value.updatedAt === undefined || (typeof value.updatedAt === 'string' && !Number.isNaN(Date.parse(value.updatedAt))))
+    && (value.handwriting === undefined || isNoteInk(value.handwriting))
 }
 
 function isPrescription(value: unknown): value is Prescription {
@@ -178,7 +185,8 @@ export function parseStoredPatients(value: unknown): Patient[] | null {
       || !(item.lastVisit === 'New patient' || isDateKey(item.lastVisit))
       || !Array.isArray(item.records) || !item.records.every(isMedicalRecord)
       || !Array.isArray(item.prescriptions) || !item.prescriptions.every(isPrescription)
-      || (item.documents !== undefined && (!Array.isArray(item.documents) || !item.documents.every(isPatientDocument)))) return null
+      || (item.documents !== undefined && (!Array.isArray(item.documents) || !item.documents.every(isPatientDocument)))
+      || (item.notesInk !== undefined && !isInk(item.notesInk))) return null
     const sex = item.sex ?? item.gender ?? ''
     const allergyStatus = item.allergyStatus ?? (item.allergy === 'No known allergies' ? 'none' : item.allergy === 'Not recorded' ? 'unknown' : 'known')
     if (typeof sex !== 'string' || typeof allergyStatus !== 'string' || !['unknown', 'none', 'known'].includes(allergyStatus)) return null

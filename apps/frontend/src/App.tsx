@@ -8,10 +8,11 @@ import LoginPage from './LoginPage'
 import './clinic-review.css'
 import { demoPath, type DemoRole } from './demoLogin'
 import { PatientDemoPage, ReceptionDemoPage } from './DemoRoleViews'
+import { PatientPicker } from './PatientPicker'
 import { PublicCheckIn } from './PublicCheckIn'
 import {
   ApiError, addQueueEntry, createAppointment, getBookingDays, getIntakeToday, getQueueSummary, intakeAction, listAppointments, listQueue,
-  saveBookingDays, updateQueueEntry, userMessage, type IntakeToday, type ServerAppointment, type TicketPatch,
+  saveBookingDays, updateQueueEntry, userMessage, type CheckInReceipt, type IntakeToday, type ServerAppointment, type TicketPatch,
 } from './api'
 import { usePolledResource, type ServerView } from './serverState'
 import { mergeQueueEntries, parseQueueOverlay, QUEUE_OVERLAY_KEY, updateOverlay, type QueueOverlay, type QueueTriage } from './queueOverlay'
@@ -122,6 +123,9 @@ function App() {
   const [demoVisited, setDemoVisited] = useState(false)
   const [demoRole, setDemoRole] = useState<DemoRole>('Doctor')
   const demoSessionRef = useRef<DemoRole | null>(null)
+  // The ticket the signed-in patient received on this device today, so their number stays on the patient view after they
+  // leave the check-in page. Held in memory only: logging in again or refreshing forgets it.
+  const [patientTicket, setPatientTicket] = useState<{ date: string; receipt: CheckInReceipt } | null>(null)
   const [loginCover, setLoginCover] = useState<string | null>(null)
   const [triageEntryId, setTriageEntryId] = useState<string | null>(null)
   const [consultEntryId, setConsultEntryId] = useState<string | null>(null)
@@ -219,6 +223,7 @@ function App() {
 
   function showLogin(replace = false) {
     demoSessionRef.current = null
+    setPatientTicket(null)
     setDemoOpen(false)
     setModal(null); setTriageEntryId(null); setConsultEntryId(null)
     setMobileNavOpen(false); setSearch('')
@@ -436,14 +441,14 @@ function App() {
       : undefined
     const record: MedicalRecord = {
       id: `r-${createRandomToken()}`,
-      ...encounterRecord(values, { date, encounterId, liveNotes: patient.notes, triage: entry.triage }),
+      ...encounterRecord(values, { date, encounterId, liveNotes: patient.notes, liveNotesInk: patient.notesInk, triage: entry.triage }),
       ...(review ? { allergyReview: review } : {}),
     }
     const draftPrescription = encounterPrescription(values, { date, encounterId })
     const prescription: Prescription | null = draftPrescription ? { id: `rx-${createRandomToken()}`, ...draftPrescription } : null
     const chartAllergy = { ...(outcome.chart ?? {}), ...(review ? allergyAfterReview(review.decision) ?? {} : {}) }
     setPatients((current) => current.map((item) => item.id === patient.id ? {
-      ...item, ...chartAllergy, records: [record, ...item.records], lastVisit: record.date, notes: '',
+      ...item, ...chartAllergy, records: [record, ...item.records], lastVisit: record.date, notes: '', notesInk: undefined,
       prescriptions: prescription ? [prescription, ...item.prescriptions] : item.prescriptions,
     } : item))
     setConsultEntryId(null)
@@ -503,8 +508,14 @@ function App() {
 
   function createMedicalRecord(patient: Patient, record: Omit<MedicalRecord, 'id' | 'date'>) {
     const nextRecord = { ...record, id: `r-${createRandomToken()}`, date: dateKey(new Date()) }
-    updatePatient(patient.id, { records: [nextRecord, ...patient.records], lastVisit: nextRecord.date, notes: '' })
+    updatePatient(patient.id, { records: [nextRecord, ...patient.records], lastVisit: nextRecord.date, notes: '', notesInk: undefined })
     notify('Visit summary saved to the patient history.')
+  }
+
+  // Replaces one saved visit in place. The visit keeps its date, so the patient's last visit does not change.
+  function editMedicalRecord(patient: Patient, record: MedicalRecord) {
+    updatePatient(patient.id, { records: patient.records.map((item) => item.id === record.id ? record : item) })
+    notify('Visit note updated in the patient history.')
   }
 
   function createPrescription(patient: Patient, prescription: Omit<Prescription, 'id' | 'date'>) {
@@ -524,7 +535,9 @@ function App() {
   }
 
   if (queueScanToken) {
-    return <PublicCheckIn token={queueScanToken} onBack={closeQueueCheckIn} />
+    return <PublicCheckIn token={queueScanToken} onBack={closeQueueCheckIn} onCheckedIn={(receipt) => {
+      if (demoSessionRef.current === 'Patient') setPatientTicket({ date: todayKey, receipt })
+    }} />
   }
 
   const title = chartPatient ? 'Patient chart' : page === 'dashboard' ? 'Overview' : page === 'patients' ? 'Patients' : page === 'appointments' ? 'Appointments' : 'Daily queue'
@@ -541,6 +554,7 @@ function App() {
       intakeError={intakeView.error}
       onRetryIntake={() => { intakeView.reload(); summaryView.reload() }}
       queueSummary={queueSummary}
+      ownTicket={patientTicket && patientTicket.date === todayKey ? patientTicket.receipt : null}
       patient={patientIdentity}
       acceptingDates={bookingDaysView.data}
       daysState={viewState(bookingDaysView)}
@@ -628,6 +642,7 @@ function App() {
               onBack={() => setChartPatientId(null)}
               onUpdate={(update) => updatePatient(chartPatient.id, update)}
               onAddRecord={(record) => createMedicalRecord(chartPatient, record)}
+              onEditRecord={(record) => editMedicalRecord(chartPatient, record)}
               onAddPrescription={(prescription) => createPrescription(chartPatient, prescription)}
               onAddDocument={(document) => createPatientDocument(chartPatient, document)}
               onSchedule={() => setModal('appointment')}
@@ -1057,7 +1072,7 @@ function AppointmentsPage({ active, revision, acceptingDates, daysState, daysErr
 }
 
 function AppointmentModal({ patients, initialPatientId, onClose, onCreate }: { patients: Patient[]; initialPatientId?: string; onClose: () => void; onCreate: (values: { patientId: string; date: string; time: string; duration: number; reason: string }) => Promise<string> }) {
-  const [form, setForm] = useState({ patientId: initialPatientId ?? patients[0]?.id ?? '', date: dateKey(new Date()), time: '11:00', duration: 30, reason: '' })
+  const [form, setForm] = useState({ patientId: initialPatientId ?? '', date: dateKey(new Date()), time: '11:00', duration: 30, reason: '' })
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   function updateForm(update: Partial<typeof form>) {
@@ -1072,8 +1087,8 @@ function AppointmentModal({ patients, initialPatientId, onClose, onCreate }: { p
     setSaving(false)
     if (message) setError(message)
   }
-  return <Modal onClose={onClose} eyebrow="SCHEDULING" title="Book an appointment" subtitle="Choose a patient and a time that works for the clinic." icon={<CalendarPlus size={18} />}>
-    <form onSubmit={submit} className="modal-form"><Field label="Patient" required><select id="appointment-patient" required value={form.patientId} onChange={(event) => updateForm({ patientId: event.target.value })}><option value="" disabled>Select a patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.name} · {patient.patientNumber}</option>)}</select></Field><div className="form-row"><Field label="Date" required><input id="appointment-date" type="date" required min={dateKey(new Date())} value={form.date} onChange={(event) => updateForm({ date: event.target.value })} /></Field><Field label="Start time" required><select id="appointment-time" value={form.time} onChange={(event) => updateForm({ time: event.target.value })}>{appointmentStartTimes().map((time) => <option key={time} value={time}>{formatTime(time)}</option>)}</select></Field></div><div className="form-row"><Field label="Visit length"><select id="appointment-duration" value={form.duration} onChange={(event) => updateForm({ duration: Number(event.target.value) })}><option value={30}>30 minutes</option><option value={45}>45 minutes</option><option value={60}>60 minutes</option></select></Field><Field label="Visit type"><input value={form.reason} onChange={(event) => updateForm({ reason: event.target.value })} placeholder="e.g. Follow-up" /></Field></div><div className="modal-clinician"><span className="avatar avatar-teal avatar-small">MR</span><span><small>Assigned clinician</small><strong>{clinicianName}</strong></span><CheckCircle2 size={16} /></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={saving}><CalendarPlus size={15} />{saving ? 'Booking…' : 'Confirm appointment'}</button></div></form>
+  return <Modal onClose={onClose} eyebrow="SCHEDULING" title="Book an appointment" subtitle="Search for a patient, then choose a time that works for the clinic." icon={<CalendarPlus size={18} />}>
+    <form onSubmit={submit} className="modal-form"><PatientPicker id="appointment-patient" label="Patient" patients={patients} value={form.patientId} onChange={(patientId) => updateForm({ patientId })} /><div className="form-row"><Field label="Date" required><input id="appointment-date" type="date" required min={dateKey(new Date())} value={form.date} onChange={(event) => updateForm({ date: event.target.value })} /></Field><Field label="Start time" required><select id="appointment-time" value={form.time} onChange={(event) => updateForm({ time: event.target.value })}>{appointmentStartTimes().map((time) => <option key={time} value={time}>{formatTime(time)}</option>)}</select></Field></div><div className="form-row"><Field label="Visit length"><select id="appointment-duration" value={form.duration} onChange={(event) => updateForm({ duration: Number(event.target.value) })}><option value={30}>30 minutes</option><option value={45}>45 minutes</option><option value={60}>60 minutes</option></select></Field><Field label="Visit type"><input value={form.reason} onChange={(event) => updateForm({ reason: event.target.value })} placeholder="e.g. Follow-up" /></Field></div><div className="modal-clinician"><span className="avatar avatar-teal avatar-small">MR</span><span><small>Assigned clinician</small><strong>{clinicianName}</strong></span><CheckCircle2 size={16} /></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={saving}><CalendarPlus size={15} />{saving ? 'Booking…' : 'Confirm appointment'}</button></div></form>
   </Modal>
 }
 

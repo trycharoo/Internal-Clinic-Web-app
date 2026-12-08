@@ -155,3 +155,10 @@ export async function joinPreview(user: ReturnType<typeof createUser>, name: str
   await user.selectOptions(screen.getByRole('combobox', { name: /Allergy status/ }), 'none')
   await user.click(screen.getByRole('button', { name: 'Get my queue number' }))
 }
+
+// Books through the debounced patient search: types `query`, waits for the debounced matches, and picks `name`.
+export async function pickPatient(user: ReturnType<typeof createUser>, dialog: ReturnType<typeof within>, query: string, name: string) {
+  await user.type(dialog.getByRole('combobox', { name: /^Patient/ }), query)
+  await user.click(await within(await dialog.findByRole('listbox', { name: 'Matching patients' })).findByRole('option', { name: new RegExp(name) }))
+  expect(dialog.getByRole('button', { name: `Change patient (${name})` })).toBeVisible()
+}

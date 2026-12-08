@@ -42,8 +42,8 @@ test('a senior who arrives after an adult is called first, and each ticket shows
   await test.step('Any patient can see the current number and how many are waiting, but no names', async () => {
     await signInAs(page, 'Patient')
     const summary = page.getByLabel('Today’s queue')
-    await expect(summary).toContainText('3 waiting')
-    await expect(summary).toContainText('No one yet')
+    await expect(summary.getByTestId('patient-waiting-count')).toHaveText('3')
+    await expect(summary.getByTestId('patient-serving-number')).toHaveText('No one yet')
     await expect(summary).not.toContainText('Lola')
   })
 
@@ -62,6 +62,6 @@ test('a senior who arrives after an adult is called first, and each ticket shows
 
   await test.step('The patient view now shows the senior’s number as the one being served', async () => {
     await signInAs(page, 'Patient')
-    await expect(page.getByLabel('Today’s queue')).toContainText('Now serving: P-001')
+    await expect(page.getByLabel('Today’s queue').getByTestId('patient-serving-number')).toHaveText('P-001')
   })
 })

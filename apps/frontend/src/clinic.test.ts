@@ -59,6 +59,29 @@ describe('stored demo data validation', () => {
     expect(parseStoredPatients([legacy])?.[0].documents).toEqual([])
   })
 
+  it('keeps the last-edited time of a history record and accepts records that were never edited', () => {
+    const record = { id: 'r-1', date: '2026-11-09', signs: '', symptoms: '', diagnosis: 'Rhinitis', notes: '' }
+    expect(parseStoredPatients([patient({ records: [record] })])?.[0].records[0].updatedAt).toBeUndefined()
+    const edited = { ...record, updatedAt: '2026-11-10T03:15:00.000Z' }
+    expect(parseStoredPatients([patient({ records: [edited] })])?.[0].records[0].updatedAt).toBe('2026-11-10T03:15:00.000Z')
+  })
+
+  it('keeps handwriting kept as written on the live draft and on saved visits, and rejects malformed handwriting', () => {
+    const ink = [{ w: 3, p: [10, 10, 60, 12] }]
+    const record = { id: 'r-1', date: '2026-11-09', signs: '', symptoms: '', diagnosis: '', notes: '', handwriting: { notes: ink, signs: ink } }
+    const [saved] = parseStoredPatients([patient({ notesInk: ink, records: [record] })])!
+    expect(saved.notesInk).toEqual(ink)
+    expect(saved.records[0].handwriting).toEqual({ notes: ink, signs: ink })
+    expect(parseStoredPatients([patient({ notesInk: [{ w: 3, p: [1, 2, 3] }] })])).toBeNull()
+    expect(parseStoredPatients([patient({ records: [{ ...record, handwriting: { diagnosis: ink } as never }] })])).toBeNull()
+    expect(parseStoredPatients([patient({ records: [{ ...record, handwriting: { notes: 'scribble' } as never }] })])).toBeNull()
+  })
+
+  it.each(['yesterday', '', 42])('rejects a history record with an invalid last-edited time %#', (updatedAt) => {
+    const record = { id: 'r-1', date: '2026-11-09', signs: '', symptoms: '', diagnosis: 'Rhinitis', updatedAt } as never
+    expect(parseStoredPatients([patient({ records: [record] })])).toBeNull()
+  })
+
   it('rejects invalid saved document metadata rather than dropping a chart', () => {
     expect(parseStoredPatients([patient({ documents: [{ id: 'bad', filename: 'scan.pdf', fileType: 'pdf', pageCount: 0, ocrPagesUsed: [], extractedAt: 'today', text: 'x' }] })])).toBeNull()
     expect(parseStoredPatients([patient({ documents: [{ id: 'bad', filename: 'scan.pdf', fileType: 'pdf', pageCount: 1, ocrPagesUsed: ['one'], extractedAt: 'today', text: 'x' } as never] })])).toBeNull()

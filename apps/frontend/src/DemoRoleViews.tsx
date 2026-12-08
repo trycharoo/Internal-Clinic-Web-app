@@ -1,10 +1,10 @@
-import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, HeartHandshake, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
+import { Activity, ArrowRight, CalendarDays, Check, CheckCircle2, ClipboardList, Clock3, LogOut, Plus, QrCode, UserRound, UserRoundPlus, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { ApiError, findOwnAppointments, getAvailability, type PatientIdentity, type ServerAppointment } from './api'
+import { ApiError, findOwnAppointments, getAvailability, type CheckInReceipt, type PatientIdentity, type ServerAppointment } from './api'
 import { usePolledResource } from './serverState'
 import { ServerErrorBanner, ServerLoading } from './ServerStatus'
 import { dateKey, isDateKey, type Appointment, type Patient, type QueueSession } from './clinic'
-import { addDays, canRecordTriage, dayAvailability, formatTime, isAwaitingDoctor, ONLINE_BOOKING_DAYS, ONLINE_VISIT_MINUTES, REASON_MAX_LENGTH, type IntakeStatus, type SlotStatus } from './workflow'
+import { addDays, canRecordTriage, dayAvailability, formatTime, isAwaitingDoctor, laneLabel, ONLINE_BOOKING_DAYS, ONLINE_VISIT_MINUTES, REASON_MAX_LENGTH, type IntakeStatus, type SlotStatus } from './workflow'
 import './patient-booking.css'
 import './demo-role-views.css'
 
@@ -22,7 +22,7 @@ function DemoFooter() {
   return <footer className="role-demo-footer"><span>Northstar Clinic · Synthetic demo data</span><span>Bookings and today’s queue are shared through the clinic server</span></footer>
 }
 
-export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeState, intakeError, onRetryIntake, queueSummary, patient, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
+export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeState, intakeError, onRetryIntake, queueSummary, ownTicket = null, patient, acceptingDates, daysState, daysError, onRetryDays, onBookOnline }: {
   onSignOut: () => void
   onCheckIn: () => void
   queueAvailable: boolean
@@ -31,6 +31,8 @@ export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeSt
   onRetryIntake: () => void
   // Today's line as any patient may see it: the current number and how many are waiting. No names.
   queueSummary: { serving: string | null; waiting: number } | null
+  // The ticket this patient received on this device today, if any. Only their own number, never anyone else's.
+  ownTicket?: CheckInReceipt | null
   // The signed-in sample patient's identity, used only to look up their own bookings.
   patient: PatientIdentity | null
   acceptingDates: string[] | undefined
@@ -39,28 +41,53 @@ export function PatientDemoPage({ onSignOut, onCheckIn, queueAvailable, intakeSt
   onRetryDays: () => void
   onBookOnline: (values: { date: string; time: string; reason: string }) => Promise<{ error: string; reference?: string }>
 }) {
+  const yourTurn = ownTicket !== null && queueSummary?.serving === ownTicket.number
   return <div className="role-demo-shell">
     <DemoHeader role="Patient" onSignOut={onSignOut} />
     <main className="role-demo-content role-demo-patient-content">
       <section className="role-demo-patient-welcome">
-        <div className="role-demo-kicker">YOUR NORTHSTAR VISIT</div>
-        <div className="role-demo-welcome-icon"><HeartHandshake size={28} strokeWidth={1.5} /></div>
-        <h1>Welcome, Sofia.</h1>
-        <p>A little less waiting.<br />A little more peace of mind.</p>
+        <div className="role-demo-patient-greeting">
+          <div className="role-demo-kicker">YOUR NORTHSTAR VISIT</div>
+          <h1>Welcome, Sofia.</h1>
+          <p>A little less waiting. A little more peace of mind.</p>
+        </div>
         <div className="role-demo-patient-identity"><span>SR</span><div><strong>Sofia Reyes</strong><small>Sample patient account</small></div></div>
       </section>
 
+      <section className={`role-demo-queue-board${yourTurn ? ' is-your-turn' : ''}`} aria-labelledby="patient-demo-queue-heading">
+        <div className="role-demo-queue-board-heading">
+          <div><div className="role-demo-kicker">TODAY’S QUEUE</div><h2 id="patient-demo-queue-heading">{yourTurn ? 'It’s your turn' : ownTicket ? 'You’re in the queue' : 'Where the line is now'}</h2></div>
+          {queueSummary && <span className="role-demo-live"><span />Live</span>}
+        </div>
+        {ownTicket && <div className="role-demo-own-ticket" data-testid="patient-own-ticket">
+          <span>Your queue number</span>
+          <strong>{ownTicket.number}</strong>
+          <small>{laneLabel(ownTicket.lane)}</small>
+        </div>}
+        {yourTurn && <p className="role-demo-your-turn" role="status"><CheckCircle2 size={18} />It’s your turn. Please proceed to the doctor.</p>}
+        <dl className="role-demo-queue-figures" aria-label="Today’s queue">
+          <div><dt>Current queue number</dt><dd data-testid="patient-serving-number">{queueSummary ? queueSummary.serving ?? 'No one yet' : '–'}</dd></div>
+          <div><dt>Patients waiting</dt><dd data-testid="patient-waiting-count">{queueSummary ? queueSummary.waiting : '–'}</dd></div>
+        </dl>
+        <p className="role-demo-queue-note">{queueSummary
+          ? 'Urgent cases, seniors (60 and over) and children (under 18) are seen first. Names are never shown.'
+          : 'The queue appears here once the clinic server responds.'}</p>
+      </section>
+
       <section className="role-demo-checkin-card" aria-labelledby="patient-demo-checkin-heading">
-        <div className="role-demo-card-icon"><QrCode size={24} strokeWidth={1.7} /></div>
+        <div className="role-demo-checkin-card-top">
+          <div className="role-demo-card-icon"><QrCode size={22} strokeWidth={1.7} /></div>
+          {!intakeError && intakeState === 'ready' && <div className={`role-demo-intake-status ${queueAvailable ? 'is-open' : ''}`}><span />{queueAvailable ? 'Today’s check-in is open' : 'Patient check-in is not open'}</div>}
+        </div>
         <div className="role-demo-kicker">BEFORE YOUR CONSULTATION</div>
-        <h2 id="patient-demo-checkin-heading">Start with a warm welcome.</h2>
-        <p>Complete today’s registration, then let reception know you have arrived. The clinic team will help you with the next step.</p>
+        <h2 id="patient-demo-checkin-heading">{ownTicket ? 'You’re checked in for today' : 'Check in for today’s visit'}</h2>
+        <p>{ownTicket
+          ? 'Keep an eye on the current number. If you need to correct your details, ask reception.'
+          : 'Fill in a short form on this phone to get your queue number. The clinic team will guide you from there.'}</p>
         {intakeError && <ServerErrorBanner error={intakeError} what="Today’s check-in" onRetry={onRetryIntake} />}
-        {!intakeError && intakeState === 'ready' && <div className={`role-demo-intake-status ${queueAvailable ? 'is-open' : ''}`}><span />{queueAvailable ? 'Today’s check-in is open' : 'Patient check-in is not open'}</div>}
         {!intakeError && intakeState === 'loading' && <ServerLoading what="today’s check-in" />}
-        {queueSummary && <p className="role-demo-queue-summary" aria-label="Today’s queue">Now serving: <strong>{queueSummary.serving ?? 'No one yet'}</strong> · {queueSummary.waiting} waiting. Seniors and pediatric patients are seen first.</p>}
         {intakeState === 'ready' && !queueAvailable && <p className="role-demo-checkin-guidance">The doctor opens each day’s intake. Please ask reception when check-in becomes available.</p>}
-        <button type="button" className="role-demo-button role-demo-button-primary role-demo-checkin-button" disabled={!queueAvailable} onClick={onCheckIn}>Open patient check-in<ArrowRight size={17} /></button>
+        <button type="button" className={`role-demo-button ${ownTicket ? 'role-demo-button-secondary' : 'role-demo-button-primary'} role-demo-checkin-button`} disabled={!queueAvailable} onClick={onCheckIn}>Open patient check-in<ArrowRight size={17} /></button>
         <p className="role-demo-small-note">Use synthetic details in this demo. Your check-in is sent to the clinic server.</p>
       </section>
 

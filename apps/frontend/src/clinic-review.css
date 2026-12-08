@@ -97,7 +97,22 @@
 .server-loading { margin: 10px 0; color: #7d908d; font-size: 12px; }
 .toast-error { border-color: #f0cfc7; color: #8a3e32; }
 .toast-error svg { color: #b8584a; }
-.queue-ticket-lane { margin-top: 4px; color: #4e696d; font-size: 12px; font-weight: 650; }
+.queue-ticket-lane { margin-top: 8px; padding: 4px 10px; border-radius: 999px; color: #2f6763; background: #e3f1ee; font-size: 11.5px; font-weight: 650; }
+/* The receipt: the patient's own number first, then the number being served, then when they checked in. */
+.queue-checkin-brand .brand-copy { display: flex; }
+.queue-ticket { gap: 0; padding: 22px 18px 16px; transition: border-color .2s, background .2s; }
+.queue-ticket > span.queue-ticket-label { color: #5f7774; font-size: 12px; font-weight: 600; letter-spacing: .2px; }
+.queue-ticket-serving { width: 100%; display: grid; grid-template-columns: auto auto; align-items: center; justify-content: space-between; gap: 2px 12px; margin-top: 18px; padding: 12px 14px; border: 1px solid #e1ece8; border-radius: 9px; background: #fff; text-align: left; }
+.queue-ticket-serving > span { color: #5f7774; font-size: 12px; font-weight: 600; }
+.queue-ticket-serving > strong { color: #24403f; font-size: 26px; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.queue-ticket-serving > small { grid-column: 1 / -1; color: #7f8f8e; font-size: 11px; line-height: 1.5; }
+.queue-ticket-serving > .queue-ticket-your-turn { color: #1f6f6a; font-size: 13px; font-weight: 700; }
+.queue-ticket > small.queue-ticket-note { max-width: 280px; margin-top: 12px; color: #7f8f8e; font-size: 11px; }
+.queue-ticket.is-your-turn { border-color: #7dc0b5; background: linear-gradient(155deg, #e4f4f0, #f3faf8); box-shadow: 0 0 0 4px #d7eee966; }
+.queue-ticket.is-your-turn .queue-ticket-serving { border-color: #9ccfc5; background: #f2fbf8; }
+.queue-ticket-tips { display: grid; gap: 6px; margin: 14px 0 0; padding: 0 0 0 18px; color: #6f8483; font-size: 11.5px; line-height: 1.55; }
+.queue-ticket-tips li::marker { color: #9cc3bc; }
+@media (prefers-reduced-motion: reduce) { .queue-ticket { transition: none; } }
 
 /* The public check-in must not scroll sideways on a phone. Keep the ticket number and the form inside the screen. */
 @media (max-width: 480px) {
@@ -106,3 +121,20 @@
   .queue-ticket > strong { font-size: 56px; letter-spacing: -1px; overflow-wrap: anywhere; }
   .server-error-banner { flex-wrap: wrap; }
 }
+
+/* Booking: debounced type-to-search patient picker. The result list is in the form's flow so the modal never clips it. */
+.patient-picker-input { position: relative; display: flex; align-items: center; color: #9aa8ad; }
+.patient-picker-input > svg { position: absolute; left: 10px; pointer-events: none; }
+.form-field .patient-picker-input input { padding-left: 32px; padding-right: 30px; }
+.patient-picker-clear { position: absolute; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; color: #8c9a9f; background: transparent; cursor: pointer; }
+.patient-picker-clear:hover { background: #f1f5f5; }
+.patient-picker-results { max-height: 232px; margin: 6px 0 0; padding: 4px; overflow-y: auto; list-style: none; border: 1px solid #e5eaeb; border-radius: 8px; background: #fff; box-shadow: 0 10px 28px rgba(29, 48, 56, .1); }
+.patient-picker-results li { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.patient-picker-results li.patient-picker-active { background: #eef7f6; }
+.patient-picker-results li > span:last-child, .patient-picker-selected > span:nth-child(2) { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.patient-picker-results strong, .patient-picker-selected strong { color: #2d434b; font-size: 12px; font-weight: 650; }
+.patient-picker-results small, .patient-picker-selected small { color: var(--muted); font-size: 10.5px; }
+.patient-picker-status { min-height: 14px; margin: 5px 0 0; color: #8c9a9f; font-size: 10.5px; }
+.patient-picker-status:empty { min-height: 0; margin: 0; }
+.patient-picker-selected { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px; border: 1px solid #cfe6e3; border-radius: 6px; background: #f6fbfa; }
+.patient-picker-selected .button { min-height: 28px; padding: 0 10px; font-size: 11px; }
