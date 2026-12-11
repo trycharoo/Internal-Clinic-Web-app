@@ -1,4 +1,4 @@
-import { ApiError } from './rules.mjs'
+import { ApiError, MAX_CHART_BYTES } from './rules.mjs'
 
 const MAX_JSON_BYTES = 64 * 1024
 
@@ -7,13 +7,13 @@ function sendJson(response, status, body) {
   response.end(JSON.stringify(body))
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = MAX_JSON_BYTES) {
   const chunks = []
   let size = 0
   let tooLarge = false
   for await (const chunk of request) {
     size += chunk.length
-    if (size > MAX_JSON_BYTES) tooLarge = true
+    if (size > maxBytes) tooLarge = true
     else chunks.push(chunk)
   }
   if (tooLarge) throw new ApiError(413, 'payload_too_large', 'The request body is too large.')
@@ -27,7 +27,8 @@ async function readJson(request) {
   }
 }
 
-// Routes: [method, pattern, handler]. `:name` segments become params. Handlers return [status, body].
+// Routes: [method, pattern, handler, options]. `:name` segments become params. Handlers return [status, body].
+// options.maxBodyBytes raises the 64 KiB body limit for a route that carries whole charts.
 function routes(clinic) {
   return [
     ['GET', '/api/booking-days', () => clinic.listBookingDays().then((body) => [200, body])],
@@ -45,6 +46,8 @@ function routes(clinic) {
     ['GET', '/api/queue/today/summary', () => clinic.todayQueueSummary().then((body) => [200, body])],
     ['POST', '/api/queue/today',({ body }) => clinic.addManualEntry(body).then((entry) => [201, { entry }])],
     ['PATCH', '/api/queue/:id', ({ params, body }) => clinic.patchQueueEntry(params.id, body).then((entry) => [200, { entry }])],
+    ['GET', '/api/charts', ({ query }) => clinic.listCharts(query).then((body) => [200, body])],
+    ['PUT', '/api/charts/:id', ({ params, body }) => clinic.pushChart(params.id, body).then((result) => [200, result]), { maxBodyBytes: MAX_CHART_BYTES }],
   ]
 }
 
@@ -78,9 +81,9 @@ export async function handleClinicRequest({ request, response, clinic, logger })
   if (!url.pathname.startsWith('/api/') || url.pathname === '/api/documents/parse') return false
   // Static segments win over :params, so /api/intake/today is never read as a token.
   const candidates = []
-  for (const [method, pattern, handler] of routes(clinic ?? unavailableService)) {
+  for (const [method, pattern, handler, options = {}] of routes(clinic ?? unavailableService)) {
     const params = (() => { try { return match(pattern, url.pathname) } catch { return null } })()
-    if (params) candidates.push({ method, pattern, handler, params })
+    if (params) candidates.push({ method, pattern, handler, params, options })
   }
   candidates.sort((a, b) => a.pattern.split(':').length - b.pattern.split(':').length)
   const route = candidates.find((candidate) => candidate.method === request.method)
@@ -92,7 +95,7 @@ export async function handleClinicRequest({ request, response, clinic, logger })
     return true
   }
   try {
-    const body = request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH' ? await readJson(request) : undefined
+    const body = request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH' ? await readJson(request, route.options.maxBodyBytes) : undefined
     const [status, payload] = await route.handler({ params: route.params, query: url.searchParams, body })
     sendJson(response, status, payload)
   } catch (error) {

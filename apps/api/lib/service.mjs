@@ -3,7 +3,7 @@ import {
   ApiError, ageFromBirthDate, appointmentTransitionAllowed, buildCheckInUrl, clinicNow, intakeStatus, isTokenShape, isUuid,
   laneForAge, nextQueueState, normalizeName, onlineBookingError, onlineReason, parseAppointmentPatch, parseBooking,
   parseBookingDays, parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parsePatientLookup, parseQueuePatch, phoneDigits,
-  queueSummary, ticketNumber, ACTIVE_APPOINTMENT_STATUSES,
+  queueSummary, ticketNumber, ACTIVE_APPOINTMENT_STATUSES, chartPushOutcome, parseChartPush, parseChartsQuery,
 } from './rules.mjs'
 
 // Fixed ids seeded by apps/api/db/init.sql. The demo has one sample clinician and no authentication.
@@ -373,6 +373,71 @@ export function createClinicService({ pool, timeZone, publicAppUrl = null, now =
           if (error.code === '23505') throw new ApiError(409, 'another_ticket_active', 'Another ticket is already being called or consulted.')
           throw error
         }
+      })
+    },
+
+    // --- offline chart sync -----------------------------------------------------------------------
+    // Charts changed since the cursor, oldest write first. The cursor is the last write sequence returned.
+    async listCharts(query) {
+      const { since, limit } = parseChartsQuery(query)
+      const result = await pool.query(
+        `SELECT id, version, data, seq, updated_at FROM charts WHERE seq > $1 ORDER BY seq LIMIT $2`, [since, limit + 1])
+      const rows = result.rows.slice(0, limit)
+      return {
+        charts: rows.map((row) => ({ id: row.id, version: row.version, chart: row.data, updatedAt: row.updated_at.toISOString() })),
+        cursor: rows.length ? Number(rows[rows.length - 1].seq) : since,
+        more: result.rows.length > limit,
+      }
+    },
+
+    // Stores a device's whole chart as the next version, or keeps it as a conflict copy when another device changed the
+    // chart since the version the device last saw. Every upload is recorded under its change id, so a retry is answered
+    // with the original outcome and never stored twice.
+    async pushChart(id, body) {
+      const push = parseChartPush(id, body)
+      return withTransaction(async (client) => {
+        // One chart writer at a time keeps the write sequence in commit order for GET /api/charts?since=.
+        await advisoryLock(client, 'charts')
+        const current = await client.query('SELECT version, data FROM charts WHERE id = $1', [push.id])
+        const stored = current.rows[0]
+        const replay = await client.query('SELECT chart_id, outcome, version FROM chart_changes WHERE change_id = $1', [push.changeId])
+        if (replay.rowCount) {
+          const earlier = replay.rows[0]
+          if (earlier.chart_id !== push.id) throw new ApiError(409, 'change_id_reused', 'That change id was already used for another chart.')
+          // A conflict is only ever recorded against a stored chart, and charts are never deleted.
+          return earlier.outcome === 'applied' ? { outcome: 'applied', version: earlier.version } : { conflict: stored }
+        }
+        const currentVersion = stored ? stored.version : 0
+        const others = push.baseVersion < currentVersion
+          ? await client.query(
+            `SELECT 1 FROM chart_changes WHERE chart_id = $1 AND outcome = 'applied' AND version > $2 AND device_id <> $3 LIMIT 1`,
+            [push.id, push.baseVersion, push.deviceId])
+          : { rowCount: 0 }
+        const outcome = chartPushOutcome({ current: currentVersion, baseVersion: push.baseVersion, otherDeviceWroteSince: others.rowCount > 0 })
+        if (outcome === 'conflict') {
+          await client.query(
+            `INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, data) VALUES ($1, $2, $3, $4, 'conflict', $5)`,
+            [push.changeId, push.id, push.deviceId, push.baseVersion, push.chart])
+          // The refusal is the reply, but the conflict copy must be kept, so commit before answering.
+          return { conflict: stored }
+        }
+        const version = currentVersion + 1
+        await client.query(
+          `INSERT INTO charts (id, version, data, updated_by_device) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, data = EXCLUDED.data, seq = nextval('chart_seq'),
+             updated_by_device = EXCLUDED.updated_by_device, updated_at = CURRENT_TIMESTAMP`,
+          [push.id, version, push.chart, push.deviceId])
+        await client.query(
+          `INSERT INTO chart_changes (change_id, chart_id, device_id, base_version, outcome, version, data)
+           VALUES ($1, $2, $3, $4, 'applied', $5, $6)`, [push.changeId, push.id, push.deviceId, push.baseVersion, version, push.chart])
+        return { outcome: 'applied', version }
+      }).then((result) => {
+        if (result.conflict) {
+          throw new ApiError(409, 'chart_conflict',
+            'This chart was changed on another device. Both versions are kept; choose which one to continue with.',
+            { serverVersion: result.conflict.version, serverChart: result.conflict.data })
+        }
+        return result
       })
     },
   }

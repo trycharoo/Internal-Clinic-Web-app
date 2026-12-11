@@ -2,7 +2,7 @@
 
 > **Demo only. Synthetic data only.** This API has **no authentication or authorization**. Anyone who can reach it can read and change bookings and today's queue. The only credential is the shared check-in token on the public check-in routes. Never put real patient data in it. See [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md).
 
-What is server-backed: online/staff bookings and the doctor's appointment calendar, the days open for online booking, today's intake (QR) session, public QR check-in, and today's queue. Charts, triage details, consultations, prescriptions, documents and the demo logins stay in the browser (`localStorage`). The document-parser proxy (`POST /api/documents/parse`) and `GET /health` are unchanged.
+What is server-backed: online/staff bookings and the doctor's appointment calendar, the days open for online booking, today's intake (QR) session, public QR check-in, today's queue, and a cloud copy of each chart (consultations, prescriptions, documents and handwriting included) for offline-first sync. Charts are saved in the browser first and uploaded whole when the device is online (see [Charts](#charts-offline-first-sync)). Triage details and the demo logins stay in the browser (`localStorage`). The document-parser proxy (`POST /api/documents/parse`) and `GET /health` are unchanged.
 
 In development the frontend reaches the API through the Vite proxy on the same origin, so call relative paths such as `fetch('/api/queue/today')`. The API listens on port 3000 (`API_PORT` on the host).
 
@@ -29,6 +29,8 @@ In development the frontend reaches the API through the Vite proxy on the same o
 | 409 | `already_queued` | Manual add: the patient already holds an open ticket (`number` names it). |
 | 409 | `invalid_transition` | Status/stage change not allowed. |
 | 409 | `another_ticket_active` | Another ticket is already called or in consultation. |
+| 409 | `chart_conflict` | A chart upload was based on a version another device has since replaced. Carries `serverVersion` and `serverChart`. The upload is kept as a conflict copy. |
+| 409 | `change_id_reused` | A chart upload reused a change id already recorded for a different chart. |
 
 ## Patient identity
 
@@ -188,6 +190,25 @@ Staff add a ticket by hand; allowed whatever the intake state, including no sess
 
 The calls the current UI makes: call → `{ "status": "called" }`; mark seen → `{ "status": "completed" }`; start consultation → `{ "stage": "consulting" }`; continue later → `{ "stage": "ready", "status": "waiting" }`; finish visit → `{ "status": "completed", "encounterId": "…" }`. `200 { "entry": Ticket }`; `404` for an unknown or malformed id.
 
+## Charts (offline-first sync)
+
+Each device keeps its charts locally and uploads a chart **whole** whenever it changed and the server can be reached. The server keeps the current version of each chart and every upload, so a retry is never stored twice and no device's version is lost. A chart's `id` is the id the device created (for example `p-1001`), 1–64 letters, digits, `-` or `_`; it is not a `patients` UUID. `chart` is the browser's chart object; the server checks only that it is an object with the same `id`, a nonblank `name`, and `records` and `prescriptions` arrays. The browser validates every chart it downloads.
+
+### `GET /api/charts?since=<cursor>&limit=<n>`
+
+Charts written after `since` (default `0`, everything), oldest write first, at most `limit` (default 50, 1–200). `→ 200 { "charts": [{ "id", "version", "chart", "updatedAt" }], "cursor": <number>, "more": <boolean> }`. Pass `cursor` as the next `since`; repeat while `more` is true. Writes are serialized, so a cursor never skips a later write. Staff-only in intent: it returns every chart (unauthenticated in this demo).
+
+### `PUT /api/charts/:id`
+
+Body: `{ "changeId": "<uuid>", "deviceId": "<8-64 safe characters>", "baseVersion": <version the device last confirmed, 0 if none>, "chart": { ... } }`. The body may be up to **2 MiB** (other routes: 64 KiB).
+
+- `200 { "outcome": "applied", "version": <new version> }` when the cloud has no such chart, when `baseVersion` is the current version, or when every version after `baseVersion` came from the same `deviceId` (the device's own earlier upload whose reply it never received).
+- `409 chart_conflict` with `serverVersion` and `serverChart` when another device created a version after `baseVersion` (or `baseVersion` is ahead of the cloud). The upload is recorded as a conflict copy; the current chart is unchanged. To continue with the device's copy, upload again with `baseVersion: serverVersion`.
+- A repeated `changeId` returns the first outcome again (`200` with the same version, or `409` with the current chart) and stores nothing. A `changeId` already used for another chart is `409 change_id_reused`.
+- `400 invalid_input` names `id`, `changeId`, `deviceId`, `baseVersion` or `chart`; `413 payload_too_large` above 2 MiB.
+
+The frontend downloads first and then uploads, when a staff workspace opens, 1.5 seconds after a chart change, every 30 seconds while visible, when the browser reports the connection is back, and on **Sync now**. The patient view never calls these routes.
+
 ## How the demo frontend uses this contract
 
 - **Doctor:** the calendar and online booking days (`/api/appointments`, `/api/booking-days`), the daily QR and intake controls (`/api/intake/today`), the queue and its transitions (`/api/queue/today`, `PATCH /api/queue/:id`). The QR encodes the `checkInUrl` returned here; without one, the page's own origin and `?queue=<token>` are used.
@@ -210,3 +231,5 @@ The calls the current UI makes: call → `{ "status": "called" }`; mark seen →
 ## Database
 
 The schema lives in `apps/api/db/init.sql` and is applied only when PostgreSQL creates a new, empty volume. After pulling schema changes run `docker compose down -v` (this deletes the demo data) before `docker compose up`.
+
+The chart sync tables are `charts` (current version, data as JSONB, write sequence) and `chart_changes` (every upload by change id: applied versions and conflict copies, each kept whole). They are new in this change, so an existing development volume needs the same `docker compose down -v` before chart sync works.

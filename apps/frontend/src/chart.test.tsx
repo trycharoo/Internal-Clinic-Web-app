@@ -101,6 +101,18 @@ describe('patient registration', () => {
 })
 
 describe('patient directory', () => {
+  it('shows the year of the last visit in the patient list and the chart, so visits from earlier years are not mistaken for this year', async () => {
+    localStorage.setItem(storageKeys.patients, JSON.stringify([patient({ lastVisit: '2024-02-13' }), secondPatient()]))
+    const user = createUser()
+    renderDemo()
+    await user.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: /^Patients/ }))
+    const row = screen.getByRole('row', { name: /Alice Santos/ })
+    expect(within(row).getByText('Feb 13, 2024')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /Bea Cruz/ })).getByText('New patient')).toBeInTheDocument()
+    await openChart(user)
+    expect(screen.getByText('Last visit:').parentElement).toHaveTextContent('Last visit: Feb 13, 2024')
+  })
+
   it('filters by search and allergy status, sorts, paginates, resets filters, and opens charts via keyboard', async () => {
     const directoryPatients = [
       patient({ id: 'p-1', name: 'Alice Santos', patientNumber: 'PT-10001', joined: '2026-01-01', allergyStatus: 'known', allergy: 'Penicillin' }),

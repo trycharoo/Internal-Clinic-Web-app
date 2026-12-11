@@ -4,7 +4,7 @@ import {
   ApiError, addDaysToKey, ageFromBirthDate, appointmentStartTimes, appointmentTransitionAllowed, buildCheckInUrl, clinicNow,
   intakeStatus, isDateKey, laneForAge, nextQueueState, normalizeName, onlineBookingError, parseBooking, parseBookingDays,
   parseCheckIn, parseDateRange, parseIntakeAction, parseManualEntry, parsePatientLookup, parseQueuePatch, phoneDigits, queueSummary,
-  ticketNumber,
+  ticketNumber, parseChartPush, parseChartsQuery, chartPushOutcome, CHART_PAGE_DEFAULT, CHART_PAGE_MAX,
 } from './rules.mjs'
 
 const today = '2026-12-08'
@@ -264,5 +264,70 @@ describe('patient-facing views without names', () => {
     rejects(() => parsePatientLookup({ name: 'Sofia', phone: 'none', birthDate: '1988-04-12' }), 'phone')
     rejects(() => parsePatientLookup({ name: 'Sofia', phone: '0917', birthDate: '1988-02-30' }), 'birthDate')
     rejects(() => parsePatientLookup(null))
+  })
+})
+
+describe('offline chart sync', () => {
+  const chart = (overrides = {}) => ({ id: 'p-1001', name: 'Synthetic Chart', records: [], prescriptions: [], ...overrides })
+  const push = (overrides = {}) => ({
+    changeId: '6f1c2b8e-4a5d-4c3b-9e2f-1a2b3c4d5e6f', deviceId: 'device-abc12345', baseVersion: 0, chart: chart(), ...overrides,
+  })
+
+  it('accepts a whole chart upload and normalizes the change id', () => {
+    const parsed = parseChartPush('p-1001', push({ changeId: '6F1C2B8E-4A5D-4C3B-9E2F-1A2B3C4D5E6F', baseVersion: 3 }))
+    assert.deepEqual(parsed, {
+      id: 'p-1001', changeId: '6f1c2b8e-4a5d-4c3b-9e2f-1a2b3c4d5e6f', deviceId: 'device-abc12345', baseVersion: 3, chart: chart(),
+    })
+  })
+  it('keeps chart fields the server does not inspect, such as handwriting and documents', () => {
+    const full = chart({ notesInk: { strokes: [] }, documents: [{ id: 'd1', text: 'x' }] })
+    assert.deepEqual(parseChartPush('p-1001', push({ chart: full })).chart, full)
+  })
+  it('rejects chart ids outside the safe pattern, at both length boundaries', () => {
+    rejects(() => parseChartPush('', push()), 'id')
+    rejects(() => parseChartPush('a'.repeat(65), push({ chart: chart({ id: 'a'.repeat(65) }) })), 'id')
+    rejects(() => parseChartPush('p 1001', push({ chart: chart({ id: 'p 1001' }) })), 'id')
+    rejects(() => parseChartPush('../x', push({ chart: chart({ id: '../x' }) })), 'id')
+    assert.equal(parseChartPush('a'.repeat(64), push({ chart: chart({ id: 'a'.repeat(64) }) })).id, 'a'.repeat(64))
+  })
+  it('requires a UUID change id and a safe device label of 8 to 64 characters', () => {
+    rejects(() => parseChartPush('p-1001', push({ changeId: 'not-a-uuid' })), 'changeId')
+    rejects(() => parseChartPush('p-1001', push({ changeId: undefined })), 'changeId')
+    rejects(() => parseChartPush('p-1001', push({ deviceId: 'short12' })), 'deviceId')
+    rejects(() => parseChartPush('p-1001', push({ deviceId: 'd'.repeat(65) })), 'deviceId')
+    rejects(() => parseChartPush('p-1001', push({ deviceId: 'device with spaces' })), 'deviceId')
+    assert.equal(parseChartPush('p-1001', push({ deviceId: 'd'.repeat(8) })).deviceId, 'd'.repeat(8))
+  })
+  it('requires a whole, non-negative base version', () => {
+    for (const bad of [-1, 1.5, '1', null, undefined, 2 ** 31]) rejects(() => parseChartPush('p-1001', push({ baseVersion: bad })), 'baseVersion')
+    assert.equal(parseChartPush('p-1001', push({ baseVersion: 0 })).baseVersion, 0)
+  })
+  it('rejects a chart that is missing, belongs to another id, has no name, or lacks its lists', () => {
+    rejects(() => parseChartPush('p-1001', push({ chart: undefined })), 'chart')
+    rejects(() => parseChartPush('p-1001', push({ chart: [] })), 'chart')
+    rejects(() => parseChartPush('p-1001', push({ chart: chart({ id: 'p-1002' }) })), 'chart')
+    rejects(() => parseChartPush('p-1001', push({ chart: chart({ name: '   ' }) })), 'chart')
+    rejects(() => parseChartPush('p-1001', push({ chart: chart({ records: undefined }) })), 'chart')
+    rejects(() => parseChartPush('p-1001', push({ chart: chart({ prescriptions: {} }) })), 'chart')
+    rejects(() => parseChartPush('p-1001', 'text'))
+  })
+  it('reads the pull cursor and page size with defaults and limits', () => {
+    assert.deepEqual(parseChartsQuery(new URLSearchParams()), { since: 0, limit: CHART_PAGE_DEFAULT })
+    assert.deepEqual(parseChartsQuery(new URLSearchParams(`since=42&limit=${CHART_PAGE_MAX}`)), { since: 42, limit: CHART_PAGE_MAX })
+    for (const bad of ['since=-1', 'since=abc', 'since=1.5', 'limit=0', `limit=${CHART_PAGE_MAX + 1}`, 'limit=x']) {
+      rejects(() => parseChartsQuery(new URLSearchParams(bad)))
+    }
+  })
+  it('applies a new chart, an upload on the current version, and a retry of the same device’s own earlier upload', () => {
+    assert.equal(chartPushOutcome({ current: 0, baseVersion: 0, otherDeviceWroteSince: false }), 'applied')
+    // The cloud lost the chart (fresh database) while the device still remembers a version: nothing to conflict with.
+    assert.equal(chartPushOutcome({ current: 0, baseVersion: 4, otherDeviceWroteSince: false }), 'applied')
+    assert.equal(chartPushOutcome({ current: 3, baseVersion: 3, otherDeviceWroteSince: false }), 'applied')
+    assert.equal(chartPushOutcome({ current: 3, baseVersion: 2, otherDeviceWroteSince: false }), 'applied')
+  })
+  it('refuses as a conflict an upload made without seeing another device’s newer version, or one ahead of the cloud', () => {
+    assert.equal(chartPushOutcome({ current: 3, baseVersion: 2, otherDeviceWroteSince: true }), 'conflict')
+    assert.equal(chartPushOutcome({ current: 1, baseVersion: 0, otherDeviceWroteSince: true }), 'conflict')
+    assert.equal(chartPushOutcome({ current: 2, baseVersion: 5, otherDeviceWroteSince: false }), 'conflict')
   })
 })

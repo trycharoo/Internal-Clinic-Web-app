@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Activity, ArrowRight, Check, ClipboardList, Eye, EyeOff, ImagePlus, Info, LockKeyhole, Mail, RotateCcw, Stethoscope, UserRound } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Activity, ArrowRight, Check, ClipboardList, Eye, EyeOff, Info, LockKeyhole, Mail, Stethoscope, UserRound } from 'lucide-react'
 import './login.css'
 import { DEMO_ACCOUNTS, matchDemoCredentials, type DemoRole } from './demoLogin'
 
@@ -12,7 +12,17 @@ const roles = {
   Doctor: { label: 'Doctor', detail: 'Your practice', icon: Stethoscope, heading: 'Welcome back, doctor.', description: 'Make room for what matters most. Your patients.', email: 'doctor@clinic.com', access: 'Doctor accounts will be provided by your clinic administrator once sign-in is connected. Contact your administrator for access.' },
 }
 
-export default function LoginPage({ onExploreDemo, onDemoLogin, coverImage, onCoverChange }: { onExploreDemo: () => void; onDemoLogin: (role: DemoRole) => void; coverImage: string | null; onCoverChange: (image: string | null) => void }) {
+// Wide screens rotate through all four photos over the full-height hero. On narrow screens
+// (tablet/phone) there is no rotation: the three consultation photos stack statically to fill
+// the whole background (see login.css), and this list only drives the wide-screen slides.
+const heroSlides = [
+  { src: '/images/clinic-hero.jpg', position: 'center' },
+  { src: '/images/clinic-consultation-tablet.jpg', position: '50% 30%' },
+  { src: '/images/clinic-consultation-desk.jpg', position: '38% 30%' },
+  { src: '/images/clinic-consultation-interview.jpg', position: '50% 35%' },
+]
+
+export default function LoginPage({ onExploreDemo, onDemoLogin }: { onExploreDemo: () => void; onDemoLogin: (role: DemoRole) => void }) {
   const [role, setRole] = useState<LoginRole>('Doctor')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -20,64 +30,23 @@ export default function LoginPage({ onExploreDemo, onDemoLogin, coverImage, onCo
   const [errors, setErrors] = useState<FieldErrors>({})
   const [notice, setNotice] = useState('')
   const [credentialError, setCredentialError] = useState(false)
-  const [coverError, setCoverError] = useState('')
-  const [coverStatus, setCoverStatus] = useState('')
+  const [activeSlide, setActiveSlide] = useState(0)
   const emailRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
-  const coverInputRef = useRef<HTMLInputElement>(null)
-  const pendingCoverRef = useRef<{ image: HTMLImageElement; url: string } | null>(null)
   const selected = roles[role]
 
-  function cancelPendingCover() {
-    const pending = pendingCoverRef.current
-    if (!pending) return
-    pendingCoverRef.current = null
-    pending.image.onload = null
-    pending.image.onerror = null
-    URL.revokeObjectURL(pending.url)
-  }
-
-  useEffect(() => cancelPendingCover, [])
-
-  function changeCover(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    cancelPendingCover()
-    setCoverStatus('')
-    setCoverError('')
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setCoverError('Choose a JPEG, PNG or WebP image.')
-      return
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setCoverError('Choose an image no larger than 5 MB.')
-      return
-    }
-    const url = URL.createObjectURL(file)
-    const image = new Image()
-    const pending = { image, url }
-    pendingCoverRef.current = pending
-    image.onload = () => {
-      if (pendingCoverRef.current !== pending) return
-      pendingCoverRef.current = null
-      onCoverChange(url)
-      setCoverStatus('Cover updated. Your image stays in this preview until you refresh.')
-    }
-    image.onerror = () => {
-      if (pendingCoverRef.current !== pending) return
-      cancelPendingCover()
-      setCoverError('This image could not be opened. Choose a valid JPEG, PNG or WebP image.')
-    }
-    image.src = url
-  }
-
-  function resetCover() {
-    cancelPendingCover()
-    onCoverChange(null)
-    setCoverError('')
-    setCoverStatus('Default cover restored.')
-  }
+  // Rotate the wide-screen hero every 6 seconds, restarting the 6 seconds whenever the slide
+  // changes (including a dot selection). Hovering or focusing the hero does not pause it.
+  // Reduced-motion preferences stop rotation entirely. Narrow screens never rotate visually
+  // (the consultation photos are stacked statically there), so advancing the active slide on
+  // those widths has no visual effect.
+  useEffect(() => {
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const timer = window.setInterval(() => {
+      setActiveSlide((current) => (current + 1) % heroSlides.length)
+    }, 6000)
+    return () => window.clearInterval(timer)
+  }, [activeSlide])
 
   function selectRole(next: LoginRole) {
     if (next === role) return
@@ -115,16 +84,13 @@ export default function LoginPage({ onExploreDemo, onDemoLogin, coverImage, onCo
       </a>
       <span className="login-header-tagline">CARE, THOUGHTFULLY CONNECTED.</span>
       <div className="login-header-actions">
-        <input ref={coverInputRef} type="file" hidden aria-label="Choose a cover image" accept="image/jpeg,image/png,image/webp" onChange={changeCover} />
-        {coverImage && <button className="login-cover-reset" type="button" aria-label="Reset cover" onClick={resetCover}><RotateCcw size={14} /><span>Reset cover</span></button>}
-        <button className="login-cover-button" type="button" aria-describedby="login-cover-help" onClick={() => coverInputRef.current?.click()}><ImagePlus size={16} /><span>Change cover</span></button>
-        <span id="login-cover-help" className="login-visually-hidden">Choose a JPEG, PNG or WebP image, up to 5 MB. Cover changes last until you refresh.</span>
         <span className="login-preview-badge"><span />Demo environment</span>
       </div>
     </header>
-    {(coverError || coverStatus) && <p className={`login-cover-feedback ${coverError ? 'is-error' : ''}`} role={coverError ? 'alert' : 'status'}><Info size={15} />{coverError || coverStatus}</p>}
     <div className="login-hero">
-      <img className="login-hero-image" src={coverImage ?? '/images/clinic-hero.jpg'} alt="" aria-hidden="true" fetchPriority="high" />
+      {heroSlides.map((slide, index) => (
+        <img key={slide.src} className={`login-hero-image login-hero-slide${index === 0 ? ' login-hero-main' : ''}${index === activeSlide ? ' is-active' : ''}`} src={slide.src} alt="" aria-hidden="true" style={{ objectPosition: slide.position }} fetchPriority={index === 0 ? 'high' : 'low'} loading={index === 0 ? 'eager' : 'lazy'} />
+      ))}
       <div className="login-hero-shade" aria-hidden="true" />
       <aside className="login-story" aria-label="About Northstar">
         <div className="login-story-content">
@@ -132,6 +98,11 @@ export default function LoginPage({ onExploreDemo, onDemoLogin, coverImage, onCo
           <h2>A calmer space.<br /><em>For better care.</em></h2>
           <p>One thoughtful space for patients and the people who care for them. From the first hello to the next visit.</p>
           <div className="login-story-signature"><span />A little more human. A little more care.</div>
+          <nav className="login-hero-dots" aria-label="Hero images">
+            {heroSlides.map((slide, index) => (
+              <button key={slide.src} type="button" className={index === activeSlide ? 'is-active' : undefined} aria-label={`Show hero image ${index + 1}`} aria-current={index === activeSlide || undefined} onClick={() => setActiveSlide(index)}><span /></button>
+            ))}
+          </nav>
         </div>
         <div className="login-story-footer"><span>01 — ARRIVE</span><span>02 — CONNECT</span><span>03 — CARE</span></div>
       </aside>

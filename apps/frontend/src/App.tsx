@@ -17,6 +17,9 @@ import {
 import { usePolledResource, type ServerView } from './serverState'
 import { mergeQueueEntries, parseQueueOverlay, QUEUE_OVERLAY_KEY, updateOverlay, type QueueOverlay, type QueueTriage } from './queueOverlay'
 import { Field, ServerErrorBanner, ServerLoading } from './ServerStatus'
+import { SyncStatus } from './SyncStatus'
+import { useChartStore, useChartSync } from './useChartSync'
+import { CHART_SYNC_KEY, createDeviceId, initialSyncState, parseSyncState, type ChartSyncState } from './chartSync'
 import {
   ageFromBirthDate, dateKey, isDateKey, parseStoredPatients, readStored, saveStored,
  type AllergyReview, type AllergyStatus, type MedicalRecord, type Patient, type PatientDocument,
@@ -82,6 +85,15 @@ function readStoredPatients(): Patient[] {
   return parseStoredPatients(stored) ?? createSeedPatients()
 }
 
+// This device's sync state. A browser without one starts it now: charts already saved here (work from before sync
+// existed) all wait to upload, while the demo's fresh sample charts are a local starting set that uploads only if edited.
+function readSyncState(patients: Patient[]): ChartSyncState {
+  const stored = parseSyncState(readStored<unknown>(CHART_SYNC_KEY, () => null, () => true))
+  if (stored) return stored
+  const hadCharts = parseStoredPatients(readStored<unknown>(STORAGE_PATIENTS, () => null, () => true)) !== null
+  return initialSyncState(createDeviceId(), patients, { baseline: !hadCharts })
+}
+
 function readStoredOverlay(): QueueOverlay {
   const stored = readStored<unknown>(QUEUE_OVERLAY_KEY, () => ({}), () => true)
   return parseQueueOverlay(stored) ?? {}
@@ -112,7 +124,7 @@ function chartForTicket(patients: Patient[], entry: QueueEntry): Patient | undef
 }
 
 function App() {
-  const [patients, setPatients] = useState<Patient[]>(readStoredPatients)
+  const { patients, setPatients, chartsRef } = useChartStore(readStoredPatients)
   const [overlay, setOverlay] = useState<QueueOverlay>(readStoredOverlay)
   const [queueScanToken, setQueueScanToken] = useState<string | null>(() => new URLSearchParams(window.location.search).get('queue'))
   const [page, setPage] = useState<Page>('dashboard')
@@ -126,7 +138,6 @@ function App() {
   // The ticket the signed-in patient received on this device today, so their number stays on the patient view after they
   // leave the check-in page. Held in memory only: logging in again or refreshing forgets it.
   const [patientTicket, setPatientTicket] = useState<{ date: string; receipt: CheckInReceipt } | null>(null)
-  const [loginCover, setLoginCover] = useState<string | null>(null)
   const [triageEntryId, setTriageEntryId] = useState<string | null>(null)
   const [consultEntryId, setConsultEntryId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -134,11 +145,10 @@ function App() {
   const toastSequence = useRef(0)
   const [storageFailed, setStorageFailed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   // Bumped after a booking so the calendar reloads at once rather than on its next poll.
   const [revision, setRevision] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => () => { if (loginCover) URL.revokeObjectURL(loginCover) }, [loginCover])
 
   useEffect(() => {
     if (!new URLSearchParams(window.location.search).get('queue')) window.history.replaceState({}, '', '/login')
@@ -168,12 +178,24 @@ function App() {
     function focusSearch(event: KeyboardEvent) {
       if (demoSessionRef.current === 'Doctor' && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        setMobileSearchOpen(true)
+        // Focus now when the field is already visible (wide screens); the rAF pass focuses it
+        // after the open state renders on narrow screens, where the field starts hidden.
         searchInputRef.current?.focus()
+        requestAnimationFrame(() => searchInputRef.current?.focus())
       }
     }
     window.addEventListener('keydown', focusSearch)
     return () => window.removeEventListener('keydown', focusSearch)
   }, [])
+
+  const chartSync = useChartSync({
+    // Only the staff workspaces sync charts. The patient view never downloads them.
+    enabled: demoOpen && !queueScanToken && (demoRole === 'Doctor' || demoRole === 'Attendant'),
+    patients, chartsRef, setPatients,
+    initialState: () => readSyncState(chartsRef.current),
+    onStorageFailure: () => setStorageFailed(true),
+  })
 
   const now = useClock(30_000)
   const todayKey = dateKey(now)
@@ -221,12 +243,19 @@ function App() {
     showToast(text, 'error', 5200)
   }
 
+  function resetScroll() {
+    if (typeof window.scrollTo === 'function' && !/jsdom/i.test(navigator.userAgent)) {
+      window.scrollTo(0, 0)
+    }
+  }
+
   function showLogin(replace = false) {
     demoSessionRef.current = null
     setPatientTicket(null)
     setDemoOpen(false)
     setModal(null); setTriageEntryId(null); setConsultEntryId(null)
-    setMobileNavOpen(false); setSearch('')
+    setMobileNavOpen(false); setMobileSearchOpen(false); setSearch('')
+    resetScroll()
     if (window.location.pathname !== '/login' || window.location.search) {
       window.history[replace ? 'replaceState' : 'pushState']({}, '', '/login')
     }
@@ -237,6 +266,7 @@ function App() {
     setDemoRole(role)
     if (role === 'Doctor') setDemoVisited(true)
     setDemoOpen(true)
+    resetScroll()
     if (window.location.pathname !== demoPath(role)) window.history.pushState({}, '', demoPath(role))
   }
 
@@ -246,6 +276,8 @@ function App() {
     setSearch('')
     setPage('patients')
     setMobileNavOpen(false)
+    setMobileSearchOpen(false)
+    resetScroll()
   }
 
   // Calendar entries carry the patient's name from the booking. Open the chart only when exactly one chart has that name.
@@ -486,11 +518,16 @@ function App() {
 
   // Clears this browser's synthetic charts. Shared bookings, booking days and today's queue are kept on the clinic server.
   function resetDemo() {
-    setPatients(createSeedPatients())
+    const seeds = createSeedPatients()
+    // Refused while changes are waiting to upload, so a reset never discards work the cloud does not have yet.
+    if (!chartSync.restart(seeds, initialSyncState(createDeviceId(), seeds, { baseline: true }))) {
+      notifyError('Some chart changes have not reached the cloud yet. Sync them first; the demo was not reset.')
+      return
+    }
     setOverlay({})
     setModal(null); setTriageEntryId(null); setConsultEntryId(null)
     setChartPatientId(null); setPage('dashboard')
-    notify('Synthetic chart data was reset in this browser. Bookings and today’s queue stay on the clinic server.')
+    notify('Synthetic chart data was reset in this browser. Charts saved in the cloud download again; bookings and today’s queue stay on the clinic server.')
   }
 
   function openQueueCheckIn() {
@@ -532,6 +569,8 @@ function App() {
     setPage(nextPage)
     setChartPatientId(null)
     setMobileNavOpen(false)
+    setMobileSearchOpen(false)
+    resetScroll()
   }
 
   if (queueScanToken) {
@@ -545,7 +584,7 @@ function App() {
 
   return (
     <>
-    {!demoOpen && <LoginPage coverImage={loginCover} onCoverChange={setLoginCover} onDemoLogin={openDemo} onExploreDemo={() => openDemo('Doctor')} />}
+    {!demoOpen && <LoginPage onDemoLogin={openDemo} onExploreDemo={() => openDemo('Doctor')} />}
     {demoOpen && demoRole === 'Patient' && <PatientDemoPage
       onSignOut={() => showLogin()}
       onCheckIn={openQueueCheckIn}
@@ -581,6 +620,7 @@ function App() {
       onAddToQueue={() => setModal('queue-add')}
       onTriage={setTriageEntryId}
       onToggleQueue={toggleQueue}
+      syncStatus={<SyncStatus sync={chartSync} onNotify={(text, tone) => tone === 'error' ? notifyError(text) : notify(text)} />}
     />{storageFailed && <StorageWarning />}</>}
     {demoVisited && <div className="app-shell" hidden={!doctorOpen} inert={!doctorOpen || undefined} style={doctorOpen ? undefined : { display: 'none' }}>
       {mobileNavOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
@@ -618,11 +658,15 @@ function App() {
             <div className="breadcrumb"><span>Northstar Clinic</span><ChevronRight size={14} /><strong>{title}</strong></div>
           </div>
           <div className="topbar-actions">
+            <SyncStatus sync={chartSync} onNotify={(text, tone) => tone === 'error' ? notifyError(text) : notify(text)} />
             <button className="button button-soft demo-reset-button" onClick={resetDemo}>Reset demo</button>
             <button className="button button-secondary role-login-button" onClick={() => showLogin()}>Log in as</button>
-            <div className="global-search">
+            <div className={`global-search ${mobileSearchOpen ? 'is-open' : ''}`} onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null) && !search) setMobileSearchOpen(false)
+            }}>
+              <button type="button" className="icon-button global-search-toggle" aria-label="Open patient search" aria-expanded={mobileSearchOpen} onClick={() => { setMobileSearchOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()) }}><Search size={16} /></button>
               <Search size={16} />
-              <input ref={searchInputRef} aria-label="Search patients" placeholder="Search patients..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') setSearch('') }} />
+              <input ref={searchInputRef} aria-label="Search patients" placeholder="Search patients..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setSearch(''); setMobileSearchOpen(false) } }} />
               <kbd>⌘ K</kbd>
               {searchResults.length > 0 && <div className="search-popover">{searchResults.map((patient) => <button key={patient.id} onClick={() => openPatient(patient.id)}><Avatar patient={patient} /><span><strong>{patient.name}</strong><small>{patient.patientNumber} · {ageFromBirthDate(patient.birthDate) ?? '—'} yrs</small></span><ChevronRight size={16} /></button>)}</div>}
             </div>
@@ -702,7 +746,7 @@ function App() {
           )}
         </main>
         {storageFailed && <StorageWarning />}
-        <footer className="page-footer"><span>Northstar Clinic workspace · Demo</span><span><span className="online-dot" />Bookings and today’s queue are on the clinic server · charts stay in this browser</span></footer>
+        <footer className="page-footer"><span>Northstar Clinic workspace · Demo</span><span><span className="online-dot" />Bookings and today’s queue are on the clinic server · charts are saved on this device and synced to the cloud</span></footer>
       </div>
 
     </div>}

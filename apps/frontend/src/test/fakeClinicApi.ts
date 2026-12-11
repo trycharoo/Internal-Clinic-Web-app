@@ -20,6 +20,9 @@ type FakeSession = {
   date: string; token: string; isOpen: boolean; ended: boolean; closesAt?: string; rotatedAt: string | null
 }
 
+type FakeChart = { id: string; version: number; data: Record<string, unknown>; seq: number; device: string; updatedAt: string }
+type FakeChartChange = { chartId: string; deviceId: string; outcome: 'applied' | 'conflict'; version?: number; data: Record<string, unknown> }
+
 // A request the fake should fail once: a network error (`'network'`) or an HTTP status with a documented error body.
 export type FakeFailure = { method: FakeMethod; path: string; response: 'network' | FakeResponse }
 
@@ -124,6 +127,10 @@ export function createFakeClinicApi(options: { now?: () => Date; timeZone?: stri
   let requests: Array<{ method: string; path: string }> = []
   // The phone-reachable base URL the server reports as checkInUrl (PUBLIC_APP_URL). Null reports no checkInUrl.
   let publicAppUrl: string | null = null
+  // Charts as the server holds them, and every upload (applied or kept as a conflict copy) by change id.
+  let charts = new Map<string, FakeChart>()
+  let chartChanges = new Map<string, FakeChartChange>()
+  let chartSeq = 0
 
   const today = () => clockParts(now(), zone).key
 
@@ -136,6 +143,67 @@ export function createFakeClinicApi(options: { now?: () => Date; timeZone?: stri
     tickets = []
     failures = []
     requests = []
+    charts = new Map()
+    chartChanges = new Map()
+    chartSeq = 0
+  }
+
+  // --- Charts (apps/api/lib/service.mjs pushChart/listCharts, rules.mjs chartPushOutcome) ---------------------------
+  function listCharts(url: URL): FakeResponse {
+    const since = url.searchParams.get('since') ?? '0'
+    const limit = url.searchParams.get('limit') ?? '50'
+    if (!/^\d{1,15}$/.test(since)) throw invalid('since', 'since must be a whole number of at least 0.')
+    if (!/^\d{1,4}$/.test(limit) || Number(limit) < 1 || Number(limit) > 200) throw invalid('limit', 'limit must be between 1 and 200.')
+    const rows = [...charts.values()].filter((chart) => chart.seq > Number(since)).sort((a, b) => a.seq - b.seq)
+    const page = rows.slice(0, Number(limit))
+    return {
+      status: 200,
+      body: {
+        charts: page.map((chart) => ({ id: chart.id, version: chart.version, chart: structuredClone(chart.data), updatedAt: chart.updatedAt })),
+        cursor: page.length ? page[page.length - 1].seq : Number(since),
+        more: rows.length > page.length,
+      },
+    }
+  }
+
+  function storeChart(id: string, data: Record<string, unknown>, deviceId: string) {
+    const version = (charts.get(id)?.version ?? 0) + 1
+    chartSeq += 1
+    charts.set(id, { id, version, data: structuredClone(data), seq: chartSeq, device: deviceId, updatedAt: now().toISOString() })
+    return version
+  }
+
+  function pushChart(id: string, body: Record<string, unknown>): FakeResponse {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw invalid('id', 'The chart id must be 1-64 letters, digits, dashes or underscores.')
+    const changeId = typeof body.changeId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.changeId) ? body.changeId.toLowerCase() : null
+    if (!changeId) throw invalid('changeId', 'changeId must be a UUID.')
+    if (typeof body.deviceId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(body.deviceId)) throw invalid('deviceId', 'deviceId must be 8-64 letters, digits, dashes or underscores.')
+    const base = body.baseVersion
+    if (typeof base !== 'number' || !Number.isInteger(base) || base < 0) throw invalid('baseVersion', 'baseVersion must be a whole number of at least 0.')
+    const chart = body.chart
+    if (!isObject(chart) || chart.id !== id || typeof chart.name !== 'string' || !chart.name.trim() || !Array.isArray(chart.records) || !Array.isArray(chart.prescriptions)) {
+      throw invalid('chart', 'The chart is not valid.')
+    }
+    const conflict = () => {
+      const stored = charts.get(id)!
+      return { status: 409, body: { code: 'chart_conflict', detail: 'This chart was changed on another device.', serverVersion: stored.version, serverChart: structuredClone(stored.data) } }
+    }
+    const earlier = chartChanges.get(changeId)
+    if (earlier) {
+      if (earlier.chartId !== id) throw new Failure(409, 'change_id_reused', 'That change id was already used for another chart.')
+      return earlier.outcome === 'applied' ? { status: 200, body: { outcome: 'applied', version: earlier.version } } : conflict()
+    }
+    const current = charts.get(id)?.version ?? 0
+    const otherDeviceWroteSince = [...chartChanges.values()].some((change) => change.chartId === id && change.outcome === 'applied'
+      && (change.version ?? 0) > base && change.deviceId !== body.deviceId)
+    const applies = current === 0 || base === current || (base < current && !otherDeviceWroteSince)
+    if (!applies) {
+      chartChanges.set(changeId, { chartId: id, deviceId: body.deviceId, outcome: 'conflict', data: structuredClone(chart) })
+      return conflict()
+    }
+    const version = storeChart(id, chart, body.deviceId)
+    chartChanges.set(changeId, { chartId: id, deviceId: body.deviceId, outcome: 'applied', version, data: structuredClone(chart) })
+    return { status: 200, body: { outcome: 'applied', version } }
   }
 
   // Matches an existing patient by normalized name and date of birth, as the server does, or creates one.
@@ -447,6 +515,9 @@ export function createFakeClinicApi(options: { now?: () => Date; timeZone?: stri
       if (method === 'GET') return { status: 200, body: { date: today(), entries: tickets.filter((item) => item.date === today()).map(ticketView) } }
       if (method === 'POST') return addTicket(body)
     }
+    if (path === '/api/charts' && method === 'GET') return listCharts(url)
+    const chartMatch = /^\/api\/charts\/([^/]+)$/.exec(path)
+    if (chartMatch && method === 'PUT') return pushChart(decodeURIComponent(chartMatch[1]), body)
     const queueMatch = /^\/api\/queue\/([^/]+)$/.exec(path)
     if (queueMatch && method === 'PATCH') return patchTicket(decodeURIComponent(queueMatch[1]), body)
     const checkInMatch = /^\/api\/intake\/([^/]+)\/check-in$/.exec(path)
@@ -506,6 +577,14 @@ export function createFakeClinicApi(options: { now?: () => Date; timeZone?: stri
       get tickets() { return tickets.map(ticketView) },
       get session() { return session },
       get requests() { return requests },
+      get charts() { return [...charts.values()].map((chart) => ({ id: chart.id, version: chart.version, chart: structuredClone(chart.data), device: chart.device })) },
+      get chartChanges() { return [...chartChanges.entries()].map(([changeId, change]) => ({ changeId, ...change })) },
+    },
+    // Stores a chart as if another device had uploaded it. Returns the new version.
+    seedChart(chart: Record<string, unknown> & { id: string }, deviceId = 'device-other-tablet') {
+      const version = storeChart(chart.id, chart, deviceId)
+      chartChanges.set(`seed-${chart.id}-${version}`, { chartId: chart.id, deviceId, outcome: 'applied', version, data: structuredClone(chart) })
+      return version
     },
     // Seeds a booking directly, as if another device had made it. The patient is matched like any other booking.
     seedAppointment(input: { name: string; birthDate: string; phone: string; date: string; time: string; duration?: number; reason?: string; source?: 'staff' | 'online' }) {
