@@ -210,6 +210,21 @@ describe('NotebookTextarea Write page (handwriting kept as written)', () => {
     expect(writingPage()).toHaveStyle({ touchAction: 'pan-y' })
   })
 
+  it.each([['stylus', true], ['direct', false]])('a %s touch on the page is kept from scrolling it: %s', async (touchType, pinned) => {
+    const user = createUser()
+    render(<InkHarness />)
+    fireEvent.pointerDown(notesField(), { pointerType: 'pen' })
+    await user.click(screen.getByRole('button', { name: 'Write' }))
+    draw([[10, 10], [60, 60]])
+    expect(writingPage()).toHaveStyle({ touchAction: 'pan-y' })
+    for (const type of ['touchstart', 'touchmove']) {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', { value: [{ touchType }] })
+      writingPage().dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(pinned)
+    }
+  })
+
   it('drops a stroke the device cancels and keeps a single tap as a dot', async () => {
     const user = createUser()
     render(<InkHarness />)

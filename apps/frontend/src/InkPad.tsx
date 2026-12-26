@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Eraser, PenLine, Trash2, Undo2 } from 'lucide-react'
 import {
   INK_LINE_SPACING, INK_PAGE_WIDTH, MAX_INK_POINTS, addInkPoint, inkBottom, inkPointCount, strokeHit, strokePath, strokeWidth,
@@ -53,6 +53,22 @@ export function InkPad({ ink, onChange, label }: { ink: Ink; onChange: (ink: Ink
   const current = useRef(ink)
   current.current = ink
   const height = Math.max(MIN_PAGE_HEIGHT, inkBottom(ink) + FREE_SPACE_BELOW)
+
+  // iPad Safari applies touch-action pan-y to the Apple Pencil too, so the page would scroll while writing. Cancelling
+  // the Pencil's own touches (non-passive, which React's touch handlers are not) keeps finger scrolling and pins the pen.
+  useEffect(() => {
+    const page = svgRef.current
+    if (!page) return
+    const pinPen = (event: TouchEvent) => {
+      if (Array.from(event.touches).some((touch) => (touch as Touch & { touchType?: string }).touchType === 'stylus')) event.preventDefault()
+    }
+    page.addEventListener('touchstart', pinPen, { passive: false })
+    page.addEventListener('touchmove', pinPen, { passive: false })
+    return () => {
+      page.removeEventListener('touchstart', pinPen)
+      page.removeEventListener('touchmove', pinPen)
+    }
+  }, [])
 
   function change(next: Ink, previous: Ink) {
     setUndoStack((stack) => [...stack, previous])
